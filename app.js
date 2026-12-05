@@ -120,6 +120,7 @@ if (state.index >= state.queue.length) state.index = state.queue.length ? 0 : -1
 function persistQueue() {
   store.set('queue', state.queue);
   store.set('index', state.index);
+  if (typeof syncNativeNext === 'function') syncNativeNext();
 }
 
 /* ---------- 提示訊息 ---------- */
@@ -315,22 +316,45 @@ async function bugpkSong(song) {
   return { url: j.url, level: levelFromZh(j.level), source: 'bugpk' };
 }
 
-// 在目前歌曲最後 2 分鐘，用免費的 bugpk 預先解析下一首（不消耗 chksz 額度）
-let prefetchedKey = null;
+// 預先解析下一首。網頁：最後 2 分鐘用免費的 bugpk。
+// App：一開始播就解析，交給原生播放器趁網路還好先把下一首下載好，播完無縫接上（背景也不用等網頁）；
+//      bugpk 拿不到時，最後 1 分鐘改用 chksz（反正下一首本來就要解析）。
+const prefetchTried = new Map();
 function maybePrefetch() {
-  if (!useBugpk() || state.mode === 'one' || !audio.duration) return;
-  if (audio.duration - audio.currentTime > 120) return;
+  if (state.mode === 'one' || !audio.duration) return;
+  const left = audio.duration - audio.currentTime;
+  const inApp = !!audio.nativeQueue;
+  if (left > 120 && !(inApp && audio.currentTime > 10)) return;
   const i = peekNextIndex();
   if (i < 0 || i === state.index) return;
   const song = state.queue[i];
   const key = song.id + '|' + state.level;
-  if (prefetchedKey === key) return;
-  prefetchedKey = key;
   const hit = urlCache.get(key);
-  if (hit && hit.exp > Date.now() + 5 * 60_000) return;
-  bugpkSong(song)
-    .then(info => { info.exp = urlExpiry(info.url); urlCache.set(key, info); })
-    .catch(e => console.warn(`[預載] ${song.name}：${e.message}`));
+  const now = Date.now();
+  // 網址到下一首開始播的時候都還有效，就不用再解析
+  if (hit && hit.exp > now + (left + 60) * 1000) { syncNativeNext(); return; }
+  if (hit && hit.exp > now + 60_000) syncNativeNext();   // 快過期也先交出去，讓原生端開始下載
+  if (hit && left > 120) return;                        // 最後 2 分鐘再換新網址
+  const t = prefetchTried.get(key) || {};
+  prefetchTried.set(key, t);
+  if (t.busy) return;
+  const done = info => {
+    if (info && !info.exp) { info.exp = urlExpiry(info.url); urlCache.set(key, info); }
+    syncNativeNext();
+  };
+  if (useBugpk() && (!t.bug || now - t.bug > 60_000)) {
+    t.bug = now; t.busy = true;
+    bugpkSong(song).then(done)
+      .catch(e => console.warn(`[預載] ${song.name}：${e.message}`))
+      .finally(() => { t.busy = false; });
+    return;
+  }
+  if (inApp && left < 60 && !t.chk && state.apiKey && state.source !== 'bugpk') {
+    t.chk = true; t.busy = true;
+    getSongUrl(song, useBugpk()).then(() => done())
+      .catch(e => console.warn(`[預載] ${song.name}：${e.message}`))
+      .finally(() => { t.busy = false; });
+  }
 }
 
 async function getSongUrl(song, force = false) {
@@ -432,6 +456,7 @@ let playToken = 0;
 let failStreak = 0;
 let errRetryFor = null;
 let playHistory = [];
+let loadedSongId = null;   // 目前播放器裡載入的是哪首歌
 
 const current = () => state.queue[state.index];
 const isCurrent = s => !!s && !!current() && current().id === s.id;
@@ -461,9 +486,11 @@ async function playAt(i, { startAt = 0, fromHistory = false, auto = false, force
     const info = await getSongUrl(song, force);
     if (token !== playToken) return;
     audio.src = info.url;
+    loadedSongId = song.id;
     renderLevelTag(info);
     if (startAt > 0) audio.currentTime = startAt;
     await audio.play();
+    syncNativeNext();
   } catch (e) {
     if (token !== playToken) return;
     if (e.name === 'AbortError') return;
@@ -529,12 +556,55 @@ function prev() {
 
 function stopAudio() {
   playToken++;
+  loadedSongId = null;
   audio.pause();
   audio.removeAttribute('src');
   audio.load();
   setLoading(false);
   setPlayingUI(false);
   $('#levelTag').textContent = '';
+}
+
+/* ----- Android App：把下一首預先交給原生播放器 ----- */
+function syncNativeNext() {
+  if (!audio.nativeQueue) return;
+  const cur = current();
+  if (!cur || loadedSongId !== cur.id) return;
+  const single = state.mode === 'one' || state.queue.length <= 1;
+  audio.setRepeatOne(single);
+  if (single) { audio.setNext(null); return; }
+  const song = state.queue[peekNextIndex()];
+  const info = song && urlCache.get(song.id + '|' + state.level);
+  if (!info || info.exp < Date.now() + 60_000) { audio.setNext(null); return; }
+  audio.setNext({
+    id: String(song.id), url: info.url,
+    title: song.name, artist: song.artist, album: song.album, art: song.pic ? img(song.pic, 512) : '',
+  });
+}
+// 原生端已經自己切到預載的下一首：網頁這邊只更新狀態與介面，不重新載入音樂
+function onNativeAdvance(id) {
+  let i = peekNextIndex();
+  if (!state.queue[i] || String(state.queue[i].id) !== id) i = state.queue.findIndex(s => String(s.id) === id);
+  if (i < 0) return;
+  if (current() && state.index !== i) {
+    playHistory.push(current().id);
+    if (playHistory.length > 200) playHistory.shift();
+  }
+  playToken++;
+  shuffleNext = -1;
+  state.index = i;
+  state.lastTime = 0;
+  loadedSongId = state.queue[i].id;
+  errRetryFor = null;
+  failStreak = 0;
+  persistQueue();
+  store.set('lastTime', 0);
+  const info = urlCache.get(state.queue[i].id + '|' + state.level);
+  if (info) renderLevelTag(info);
+  resetProgress();
+  updateNowPlaying();
+  markPlaying();
+  if (npOpen) ensureLyrics();
 }
 
 /* ----- 佇列操作 ----- */
@@ -731,6 +801,7 @@ $('#modeBtn').addEventListener('click', () => {
   state.mode = order[(order.indexOf(state.mode) + 1) % order.length];
   store.set('mode', state.mode);
   renderModeBtn();
+  syncNativeNext();
   toast(MODES[state.mode]);
 });
 $('#pFav').addEventListener('click', () => toggleFav(current()));

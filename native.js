@@ -27,6 +27,12 @@ window.NativeAudio = (function () {
   let pendingPlay = false;
   let endedSent = false;
   let loadScheduled = false;
+  let nextItem = null;    // 已經交給原生端預載的下一首
+  let nextJson = '';
+  let repeatOne = null;
+  // 舊版 App 沒有這兩個功能，就照舊由網頁在播完時決定下一首
+  const canQueue = typeof N.setNext === 'function';
+  const canRepeat = typeof N.setRepeat === 'function';
 
   function songMeta() {
     const s = typeof current === 'function' ? current() : null;
@@ -44,6 +50,7 @@ window.NativeAudio = (function () {
     loadScheduled = false;
     if (loaded || !src) return;
     loaded = true;
+    nextItem = null; nextJson = '';   // 原生端換歌時會清掉預載的下一首
     N.load(JSON.stringify({ url: src, startMs: Math.round(pendingSeek * 1000), play: pendingPlay, ...songMeta() }));
   }
 
@@ -64,6 +71,7 @@ window.NativeAudio = (function () {
     removeAttribute(name) {
       if (name !== 'src') return;
       src = ''; loaded = false; time = 0; duration = NaN;
+      nextItem = null; nextJson = '';
       if (!paused) { paused = true; emit('pause'); }
       N.stop();
     },
@@ -92,6 +100,24 @@ window.NativeAudio = (function () {
       pendingPlay = false;
       if (!paused) { paused = true; emit('pause'); }
     },
+
+    /** 預先把下一首交給原生端（null = 清掉）；回傳 false 表示這版 App 不支援 */
+    setNext(item) {
+      if (!canQueue) return false;
+      if (!loaded) item = null;
+      const j = item ? JSON.stringify(item) : '';
+      if (j === nextJson) return true;
+      nextJson = j; nextItem = item;
+      N.setNext(j);
+      return true;
+    },
+    setRepeatOne(on) {
+      if (!canRepeat || repeatOne === !!on) return canRepeat;
+      repeatOne = !!on;
+      N.setRepeat(repeatOne);
+      return true;
+    },
+    get nativeQueue() { return canQueue; },
 
     addEventListener: (type, fn, opts) => events.addEventListener(type, fn, opts),
     removeEventListener: (type, fn, opts) => events.removeEventListener(type, fn, opts),
@@ -132,6 +158,17 @@ window.NativeAudio = (function () {
           paused = true;
           emit('error');
           break;
+        case 'advance': {
+          // 原生端已經自己切到預載的下一首（播完自動切，或通知列按下一首）
+          const it = nextItem && nextItem.id === String(d.id) ? nextItem : null;
+          nextItem = null; nextJson = '';
+          if (!it) break;
+          src = it.url; loaded = true; endedSent = false; pendingSeek = 0; pendingPlay = false;
+          time = 0; duration = NaN; audio.error = null;
+          if (typeof onNativeAdvance === 'function') onNativeAdvance(it.id);
+          emit('timeupdate');
+          break;
+        }
         case 'command':
           if (d.cmd === 'next' && typeof next === 'function') next();
           else if (d.cmd === 'prev' && typeof prev === 'function') prev();

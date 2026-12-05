@@ -94,6 +94,7 @@ class PlayerHub(private val app: App) {
                     Player.EVENT_IS_PLAYING_CHANGED,
                     Player.EVENT_PLAYBACK_STATE_CHANGED,
                     Player.EVENT_PLAY_WHEN_READY_CHANGED,
+                    Player.EVENT_MEDIA_ITEM_TRANSITION,
                 )
             ) {
                 sendState()
@@ -107,6 +108,17 @@ class PlayerHub(private val app: App) {
             reason: Int,
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) emit("seeked", positionJson())
+        }
+
+        // 原生端自己切到預載好的下一首（播完自動切，或通知列／耳機按下一首）：
+        // 告訴網頁同步介面，並把已經播完的歌從清單移掉
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            if (reason != Player.MEDIA_ITEM_TRANSITION_REASON_AUTO &&
+                reason != Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+            ) return
+            val c = controller ?: return
+            emit("advance", JSONObject().put("id", mediaItem?.mediaId ?: "").toString())
+            main.post { if (c.currentMediaItemIndex > 0) c.removeMediaItems(0, c.currentMediaItemIndex) }
         }
 
         override fun onPlayerError(error: PlaybackException) {
@@ -166,23 +178,33 @@ class PlayerHub(private val app: App) {
         fun load(json: String) {
             main.post {
                 val o = JSONObject(json)
-                val meta = MediaMetadata.Builder()
-                    .setTitle(o.optString("title"))
-                    .setArtist(o.optString("artist"))
-                    .setAlbumTitle(o.optString("album"))
-                    .apply { o.optString("art").takeIf { it.isNotEmpty() }?.let { setArtworkUri(Uri.parse(it)) } }
-                    .build()
-                val item = MediaItem.Builder()
-                    .setUri(o.getString("url"))
-                    .setMediaId(o.optString("id", o.getString("url")))
-                    .setMediaMetadata(meta)
-                    .build()
+                val item = mediaItem(o)
                 withController { c ->
                     c.setMediaItem(item, o.optLong("startMs", 0L))
                     c.prepare()
                     c.playWhenReady = o.optBoolean("play", false)
                 }
             }
+        }
+
+        /** 預先交下一首給原生播放器（空字串 = 清掉）。播完會無縫接上，不用等網頁 */
+        @JavascriptInterface
+        fun setNext(json: String) {
+            main.post {
+                val item = json.takeIf { it.isNotEmpty() }?.let { mediaItem(JSONObject(it)) }
+                withController { c ->
+                    if (c.mediaItemCount == 0) return@withController
+                    val keep = c.currentMediaItemIndex + 1
+                    if (c.mediaItemCount > keep) c.removeMediaItems(keep, c.mediaItemCount)
+                    if (item != null) c.addMediaItem(item)
+                }
+            }
+        }
+
+        /** 單曲循環交給原生端（背景播完不用等網頁） */
+        @JavascriptInterface
+        fun setRepeat(one: Boolean) {
+            main.post { withController { it.repeatMode = if (one) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF } }
         }
 
         @JavascriptInterface
@@ -252,7 +274,34 @@ class PlayerHub(private val app: App) {
         loadUrl(SITE_URL)
     }
 
+    private fun mediaItem(o: JSONObject): MediaItem {
+        val url = o.getString("url")
+        val meta = MediaMetadata.Builder()
+            .setTitle(o.optString("title"))
+            .setArtist(o.optString("artist"))
+            .setAlbumTitle(o.optString("album"))
+            .apply { o.optString("art").takeIf { it.isNotEmpty() }?.let { setArtworkUri(Uri.parse(it)) } }
+            .build()
+        return MediaItem.Builder()
+            .setUri(url)
+            .setMediaId(o.optString("id", url))
+            .setCustomCacheKey(cacheKey(url))
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    /**
+     * 網易雲網址長這樣：/20261205090647/<臨時token>/jdymusic/obj/.../<md5>.mp3
+     * 前兩段每次解析都不同，後面才是檔案本身；用後面當快取 key，
+     * 同一個檔案不管從哪個來源、什麼時候拿到網址，都能共用快取。
+     */
+    private fun cacheKey(url: String): String? {
+        val seg = Uri.parse(url).pathSegments
+        return if (seg.size > 3 && TIME_SEGMENT.matches(seg[0])) seg.drop(2).joinToString("/") else null
+    }
+
     companion object {
+        private val TIME_SEGMENT = Regex("[0-9]{14}")
         const val SITE_URL = "https://t3chhax0r.github.io/777Player/"
         const val SITE_HOST = "t3chhax0r.github.io"
         const val SITE_PATH = "/777Player"
