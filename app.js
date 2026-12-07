@@ -43,6 +43,9 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   listPlus: '<path d="M3 6h13M3 12h13M3 18h8"/><path d="M18 14v8M14 18h8"/>',
   check: '<path d="M20 6L9 17l-5-5"/>',
+  sort: '<path d="M7 4v16M3 16l4 4 4-4"/><path d="M17 20V4M13 8l4-4 4 4"/>',
+  grip: '<path d="M4 8h16M4 12h16M4 16h16"/>',
+  top: '<path d="M5 4h14"/><path d="M12 20V9M7 13l5-5 5 5"/>',
   checks: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   save: '<path d="M5 3h11l5 5v13H3V3z"/><path d="M7 3v6h8M7 21v-7h10v7"/>',
@@ -854,6 +857,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowDown' && e.ctrlKey) { e.preventDefault(); audio.volume = Math.max(0, audio.volume - 0.05); store.set('volume', audio.volume); renderVolume(); }
   else if (e.key === 'Escape' && npOpen) closeNp();
   else if (e.key === 'Escape' && sel) exitSelect();
+  else if (e.key === 'Escape' && reorder) exitReorder();
   else if (e.key === '/') { e.preventDefault(); closeNp(); $('#searchInput').focus(); }
   else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleNp();
 });
@@ -1114,9 +1118,61 @@ const fmtTotal = ms => {
   return m >= 60 ? `${Math.floor(m / 60)} 小時 ${m % 60} 分` : `${m} 分鐘`;
 };
 
+/* ----- 排序模式（拖曳右邊的 ≡ 調整順序）：自建歌單、我的最愛、播放佇列 ----- */
+let reorder = null; // { view }
+const reorderOn = () => !!reorder && reorder.view === state.view;
+function reorderTarget() {
+  const v = state.view;
+  if (v === 'favorites') return { list: state.favorites, save: () => store.set('favorites', state.favorites) };
+  if (v === 'queue') {
+    return {
+      list: state.queue,
+      save: cur => {
+        // 佇列換了順序，目前播放的那首位置也要跟著改
+        if (cur) state.index = state.queue.indexOf(cur);
+        shuffleNext = -1;
+        persistQueue();
+      },
+    };
+  }
+  if (v.startsWith('pl:')) {
+    const pl = findPl(v.slice(3));
+    if (isOwn(pl)) return { list: pl.tracks, save: () => { pl.updated = Date.now(); store.set('playlists', state.playlists); } };
+  }
+  return null;
+}
+function startReorder() {
+  sel = null;
+  reorder = { view: state.view };
+  renderView();
+  renderSelBar();
+}
+function exitReorder() {
+  if (!reorder) return false;
+  reorder = null;
+  renderView();
+  return true;
+}
+function moveItem(from, to) {
+  const t = reorderTarget();
+  if (!t || from === to || from < 0 || from >= t.list.length) { renderView(); return; }
+  to = Math.max(0, Math.min(t.list.length - 1, to));
+  const cur = current();
+  const [it] = t.list.splice(from, 1);
+  t.list.splice(to, 0, it);
+  t.save(cur);
+  renderView();
+  renderSidebar();
+}
+const reorderActions = () =>
+  `<button class="btn primary" data-act="reorder-done">${ic('check')}完成排序</button>` +
+  `<span class="reorder-hint">按住右邊的 <span class="inline-ic">${ic('grip')}</span> 上下拖曳</span>`;
+const reorderBtn = n => n > 1 ? `<button class="btn ghost" data-act="reorder">${ic('sort')}排序</button>` : '';
+
 /* ----- 選取模式（一次把很多首加進歌單） ----- */
 let sel = null; // { view, set: Set<index> }
 function startSelect() {
+  reorder = null;
   sel = { view: state.view, set: new Set() };
   renderView();
   renderSelBar();
@@ -1151,6 +1207,7 @@ let viewCtx = '';
 function showView(v) {
   const changed = state.view !== v;
   if (sel && sel.view !== v) sel = null;
+  if (reorder && reorder.view !== v) reorder = null;
   state.view = v;
   renderView();
   renderSelBar();
@@ -1162,8 +1219,9 @@ function songRows(songs, ctx) {
   viewSongs = songs;
   viewCtx = ctx;
   const selecting = !!sel && sel.view === state.view;
+  const reordering = reorderOn();
   const inPl = ownSongIds();
-  return `<div class="songs${selecting ? ' selecting' : ''}">` + songs.map((s, i) => {
+  return `<div class="songs${selecting ? ' selecting' : ''}${reordering ? ' reordering' : ''}">` + songs.map((s, i) => {
     const fav = isFav(s);
     const playing = ctx === 'queue' ? i === state.index : isCurrent(s);
     const picked = selecting && sel.set.has(i);
@@ -1178,10 +1236,12 @@ function songRows(songs, ctx) {
       <div class="c-title"><div class="t" title="${esc(s.name)}">${esc(s.name)}</div><div class="a">${esc(s.artist)}</div></div>
       <div class="c-album" title="${esc(s.album)}">${esc(s.album)}</div>
       <div class="c-dur">${s.duration ? fmt(s.duration / 1000) : ''}</div>
-      <div class="c-act">
+      <div class="c-act">${reordering ? `
+        <button class="icon-btn" data-act="totop" title="移到最上面"${i === 0 ? ' disabled' : ''}>${ic('top')}</button>
+        <span class="c-drag" title="按住拖曳">${ic('grip')}</span>` : `
         <button class="icon-btn${fav ? ' on' : ''}" data-act="fav" title="${fav ? '取消最愛' : '加入最愛'}">${ic(fav ? 'heartFill' : 'heart')}</button>
         <button class="icon-btn${inPl.has(s.id) ? ' on' : ''}" data-act="addpl" title="加入歌單">${ic('listPlus')}</button>
-        ${third}
+        ${third}`}
       </div>
     </div>`;
   }).join('') + '</div>';
@@ -1227,7 +1287,7 @@ function renderView() {
     const f = state.favorites;
     main.innerHTML = head({
       kicker: '收藏', title: '我的最愛', sub: `${f.length} 首歌曲`,
-      actions: f.length ? playAllBtn + selectBtn : '',
+      actions: reorderOn() ? reorderActions() : f.length ? playAllBtn + selectBtn + reorderBtn(f.length) : '',
     }) + (f.length ? songRows(f, 'favorites') : '<div class="empty">還沒有收藏的歌曲<br>點歌曲旁的愛心即可加入</div>');
     return;
   }
@@ -1237,8 +1297,8 @@ function renderView() {
     main.innerHTML = head({
       kicker: '播放佇列', title: '接下來播放',
       sub: `${q.length} 首歌曲　·　${MODES[state.mode]}`,
-      actions: q.length
-        ? `<button class="btn ghost" data-act="save-queue">${ic('save')}存成歌單</button>` + selectBtn +
+      actions: reorderOn() ? reorderActions() : q.length
+        ? `<button class="btn ghost" data-act="save-queue">${ic('save')}存成歌單</button>` + selectBtn + reorderBtn(q.length) +
           `<button class="btn ghost" data-act="clear-queue">${ic('trash')}清空佇列</button>`
         : '',
     }) + (q.length ? songRows(q, 'queue') : '<div class="empty">佇列是空的</div>');
@@ -1253,7 +1313,7 @@ function renderView() {
       main.innerHTML = head({
         kicker: '我的歌單', title: pl.name, cover: plCover(pl),
         sub: `${pl.tracks.length} 首${total ? '　·　' + fmtTotal(total) : ''}`,
-        actions: (pl.tracks.length ? playAllBtn + selectBtn : '') +
+        actions: reorderOn() ? reorderActions() : (pl.tracks.length ? playAllBtn + selectBtn + reorderBtn(pl.tracks.length) : '') +
           `<button class="btn ghost" data-act="rename-pl">${ic('edit')}重新命名</button>` +
           `<button class="btn ghost" data-act="delete-pl">${ic('trash')}刪除</button>`,
       }) + (pl.tracks.length ? songRows(pl.tracks, 'own')
@@ -1322,6 +1382,9 @@ main.addEventListener('click', async e => {
       case 'remove': removeFromQueue(i); break;
       case 'rm-pl': { const pl = findPl(state.view.slice(3)); if (pl) removeFromPlaylist(pl, [i]); break; }
       case 'select': startSelect(); break;
+      case 'reorder': startReorder(); break;
+      case 'reorder-done': exitReorder(); break;
+      case 'totop': moveItem(i, 0); break;
       case 'new-pl': openNewPl(); break;
       case 'save-queue': openNewPl({ songs: state.queue }); break;
       case 'rename-pl': openNewPl({ rename: state.view.slice(3) }); break;
@@ -1341,6 +1404,7 @@ main.addEventListener('click', async e => {
   }
   if (row) {
     const i = +row.dataset.i;
+    if (reorderOn()) return; // 排序中點歌曲不播放
     if (sel && sel.view === state.view) {
       if (sel.set.has(i)) sel.set.delete(i); else sel.set.add(i);
       row.classList.toggle('sel', sel.set.has(i));
@@ -1352,6 +1416,56 @@ main.addEventListener('click', async e => {
     else playList(viewSongs, i);
   }
 });
+
+// 拖曳（滑鼠和手指都用 Pointer Events；拖到畫面上下邊緣會自動捲動）
+let drag = null;
+main.addEventListener('pointerdown', e => {
+  const h = e.target.closest('.c-drag');
+  if (!h || !reorderOn() || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  const row = h.closest('.row');
+  e.preventDefault();
+  h.setPointerCapture(e.pointerId);
+  drag = {
+    id: e.pointerId, row, rows: [...main.querySelectorAll('.songs .row')],
+    from: +row.dataset.i, to: +row.dataset.i,
+    startY: e.clientY, y: e.clientY, startScroll: main.scrollTop, h: row.offsetHeight,
+  };
+  row.classList.add('dragging');
+  drag.raf = requestAnimationFrame(dragTick);
+});
+main.addEventListener('pointermove', e => { if (drag && e.pointerId === drag.id) drag.y = e.clientY; });
+function dragTick() {
+  if (!drag) return;
+  const r = main.getBoundingClientRect();
+  const edge = 70;
+  if (drag.y < r.top + edge) main.scrollTop -= Math.ceil((r.top + edge - drag.y) / 5);
+  else if (drag.y > r.bottom - edge) main.scrollTop += Math.ceil((drag.y - (r.bottom - edge)) / 5);
+  const dy = drag.y - drag.startY + (main.scrollTop - drag.startScroll);
+  drag.row.style.transform = `translateY(${dy}px)`;
+  const to = Math.max(0, Math.min(drag.rows.length - 1, drag.from + Math.round(dy / drag.h)));
+  if (to !== drag.to) {
+    drag.to = to;
+    drag.rows.forEach((el, i) => {
+      if (el === drag.row) return;
+      let shift = 0;
+      if (drag.from < to && i > drag.from && i <= to) shift = -drag.h;
+      if (drag.from > to && i >= to && i < drag.from) shift = drag.h;
+      el.style.transform = shift ? `translateY(${shift}px)` : '';
+    });
+  }
+  drag.raf = requestAnimationFrame(dragTick);
+}
+function endDrag(e, commit) {
+  if (!drag || e.pointerId !== drag.id) return;
+  cancelAnimationFrame(drag.raf);
+  const { from, to, row } = drag;
+  drag = null;
+  // 拖曳中畫面被重新整理過（例如雲端同步），就不要套用
+  if (commit && row.isConnected && from !== to) moveItem(from, to);
+  else renderView();
+}
+main.addEventListener('pointerup', e => endDrag(e, true));
+main.addEventListener('pointercancel', e => endDrag(e, false));
 
 function renderSidebar() {
   $$('#nav .nav-item').forEach(b => b.classList.toggle('active', b.dataset.view === state.view));

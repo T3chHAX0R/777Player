@@ -482,3 +482,21 @@ body.selecting .toast { bottom: calc(var(--player-h) + 84px); }
 @media (max-width: 860px) {
   body.selecting .toast { bottom: calc(var(--player-h) + 120px); }
 }
+
+/* 排序模式 */
+.songs.reordering .row { position: relative; cursor: default; user-select: none; transition: transform .15s; }
+.songs.reordering .row:hover { background: transparent; }
+.songs.reordering .c-act { opacity: 1; }
+.songs.reordering .c-act .icon-btn:disabled { opacity: .25; cursor: default; }
+.c-drag {
+  display: flex; align-items: center; justify-content: center; width: 40px; height: 40px;
+  color: var(--sub); cursor: grab; touch-action: none; border-radius: 8px;
+}
+.c-drag:hover { color: var(--text); background: var(--hover); }
+.c-drag .ic { width: 20px; height: 20px; }
+.songs.reordering .row.dragging {
+  z-index: 5; transition: none; background: var(--panel-2);
+  box-shadow: 0 10px 28px rgba(0,0,0,.5); cursor: grabbing;
+}
+.songs.reordering .row.dragging .c-drag { cursor: grabbing; color: var(--accent); }
+.reorder-hint { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 13px; }

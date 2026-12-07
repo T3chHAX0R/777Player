@@ -180,12 +180,13 @@ window.NativeAudio = (function () {
   return audio;
 })();
 
-// Android 返回鍵：先關對話框／歌詞畫面／選取模式／回首頁，都沒有才讓 App 退到背景（不停止播放）
+// Android 返回鍵：先關對話框／歌詞畫面／選取或排序模式／回首頁，都沒有才讓 App 退到背景（不停止播放）
 window.__nativeBack = function () {
   const dlg = document.querySelector('dialog[open]');
   if (dlg) { dlg.close('cancel'); return true; }
   if (typeof npOpen !== 'undefined' && npOpen) { closeNp(); return true; }
   if (typeof exitSelect === 'function' && exitSelect()) return true;
+  if (typeof exitReorder === 'function' && exitReorder()) return true;
   if (typeof state !== 'undefined' && state.view !== 'home') { showView('home'); return true; }
   return false;
 };
