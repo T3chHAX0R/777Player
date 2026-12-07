@@ -41,6 +41,11 @@ const ICONS = {
   heart: '<path d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/>',
   heartFill: '<path class="f" d="M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8l1 1.1L12 21l7.8-7.5 1-1.1a5.5 5.5 0 0 0 0-7.8z"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  listPlus: '<path d="M3 6h13M3 12h13M3 18h8"/><path d="M18 14v8M14 18h8"/>',
+  check: '<path d="M20 6L9 17l-5-5"/>',
+  checks: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  save: '<path d="M5 3h11l5 5v13H3V3z"/><path d="M7 3v6h8M7 21v-7h10v7"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="3"/>',
   volume: '<path class="f" d="M11 5L6 9H2.5v6H6l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.5 9.5 0 0 1 0 13"/>',
   mute: '<path class="f" d="M11 5L6 9H2.5v6H6l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/>',
@@ -715,6 +720,8 @@ function renderFavBtn() {
   const fav = isFav(current());
   b.innerHTML = ic(fav ? 'heartFill' : 'heart');
   b.classList.toggle('on', fav);
+  const cur = current();
+  $('#pAddPl').classList.toggle('on', !!cur && ownSongIds().has(cur.id));
 }
 function renderModeBtn() {
   const b = $('#modeBtn');
@@ -805,6 +812,10 @@ $('#modeBtn').addEventListener('click', () => {
   toast(MODES[state.mode]);
 });
 $('#pFav').addEventListener('click', () => toggleFav(current()));
+$('#pAddPl').addEventListener('click', () => {
+  if (!current()) { toast('還沒有正在播放的歌'); return; }
+  openPlPicker([current()]);
+});
 $('#queueBtn').addEventListener('click', () => { closeNp(); showView('queue'); });
 $('#lyricBtn').addEventListener('click', toggleNp);
 $('#pCover').addEventListener('click', toggleNp);
@@ -842,6 +853,7 @@ document.addEventListener('keydown', e => {
   else if (e.key === 'ArrowUp' && e.ctrlKey) { e.preventDefault(); audio.volume = Math.min(1, audio.volume + 0.05); store.set('volume', audio.volume); renderVolume(); }
   else if (e.key === 'ArrowDown' && e.ctrlKey) { e.preventDefault(); audio.volume = Math.max(0, audio.volume - 0.05); store.set('volume', audio.volume); renderVolume(); }
   else if (e.key === 'Escape' && npOpen) closeNp();
+  else if (e.key === 'Escape' && sel) exitSelect();
   else if (e.key === '/') { e.preventDefault(); closeNp(); $('#searchInput').focus(); }
   else if (e.key.toLowerCase() === 'l' && !e.ctrlKey && !e.metaKey && !e.altKey) toggleNp();
 });
@@ -1050,11 +1062,83 @@ async function importPlaylist(id, silent = false) {
 }
 function deletePlaylist(id) {
   const pl = state.playlists.find(p => p.id === id);
-  if (!pl || !confirm(`確定要移除歌單「${pl.name}」嗎？`)) return;
+  if (!pl) return;
+  const msg = isOwn(pl)
+    ? `確定要刪除歌單「${pl.name}」嗎？（裡面的 ${pl.tracks.length} 首歌不會從我的最愛刪除）`
+    : `確定要移除歌單「${pl.name}」嗎？`;
+  if (!confirm(msg)) return;
   state.playlists = state.playlists.filter(p => p.id !== id);
   store.set('playlists', state.playlists);
   renderSidebar();
   showView('home');
+}
+
+/* ----- 自己建立的歌單（和匯入的網易雲歌單存在一起，一樣會雲端同步） ----- */
+const isOwn = p => !!p && p.own === true;
+const plCover = p => p.cover || (p.tracks.find(t => t.pic) || {}).pic || '';
+const findPl = id => state.playlists.find(p => p.id === id);
+// 自建的排前面，匯入的排後面
+const sortedPlaylists = () => [...state.playlists.filter(isOwn), ...state.playlists.filter(p => !isOwn(p))];
+function ownSongIds() {
+  return new Set(state.playlists.filter(isOwn).flatMap(p => p.tracks.map(t => t.id)));
+}
+function savePlaylists() {
+  store.set('playlists', state.playlists);
+  renderSidebar();
+  renderView();
+  renderSelBar();
+  renderFavBtn();
+}
+function createPlaylist(name, songs = []) {
+  const now = Date.now();
+  const pl = {
+    id: 'u' + now.toString(36) + Math.random().toString(36).slice(2, 6),
+    own: true, name, cover: '',
+    tracks: [], created: now, updated: now,
+  };
+  const seen = new Set();
+  for (const s of songs) if (s && !seen.has(s.id)) { seen.add(s.id); pl.tracks.push(cloneSong(s)); }
+  state.playlists.push(pl);
+  savePlaylists();
+  return pl;
+}
+function removeFromPlaylist(pl, indexes) {
+  const rm = new Set(indexes);
+  pl.tracks = pl.tracks.filter((_, i) => !rm.has(i));
+  pl.updated = Date.now();
+  savePlaylists();
+  toast(rm.size > 1 ? `已從「${pl.name}」移除 ${rm.size} 首` : `已從「${pl.name}」移除`);
+}
+const fmtTotal = ms => {
+  const m = Math.round(ms / 60000);
+  return m >= 60 ? `${Math.floor(m / 60)} 小時 ${m % 60} 分` : `${m} 分鐘`;
+};
+
+/* ----- 選取模式（一次把很多首加進歌單） ----- */
+let sel = null; // { view, set: Set<index> }
+function startSelect() {
+  sel = { view: state.view, set: new Set() };
+  renderView();
+  renderSelBar();
+}
+function exitSelect() {
+  if (!sel) return false;
+  sel = null;
+  renderView();
+  renderSelBar();
+  return true;
+}
+function renderSelBar() {
+  const on = !!sel && sel.view === state.view;
+  $('#selBar').hidden = !on;
+  document.body.classList.toggle('selecting', on);
+  if (!on) return;
+  const n = sel.set.size;
+  $('#selCount').textContent = n ? `已選 ${n} 首` : '點歌曲來選取';
+  $('#selAll').textContent = n && n === viewSongs.length ? '全不選' : '全選';
+  $('#selAdd').disabled = !n;
+  $('#selRemove').hidden = viewCtx !== 'own';
+  $('#selRemove').disabled = !n;
 }
 
 /* =========================================================
@@ -1066,8 +1150,10 @@ let viewCtx = '';
 
 function showView(v) {
   const changed = state.view !== v;
+  if (sel && sel.view !== v) sel = null;
   state.view = v;
   renderView();
+  renderSelBar();
   renderSidebar();
   if (changed) main.scrollTop = 0;
 }
@@ -1075,20 +1161,27 @@ function showView(v) {
 function songRows(songs, ctx) {
   viewSongs = songs;
   viewCtx = ctx;
-  return '<div class="songs">' + songs.map((s, i) => {
+  const selecting = !!sel && sel.view === state.view;
+  const inPl = ownSongIds();
+  return `<div class="songs${selecting ? ' selecting' : ''}">` + songs.map((s, i) => {
     const fav = isFav(s);
     const playing = ctx === 'queue' ? i === state.index : isCurrent(s);
-    return `<div class="row${playing ? ' playing' : ''}" data-i="${i}">
-      <div class="c-idx"><span class="num">${i + 1}</span><span class="eq">${eqBars}</span></div>
+    const picked = selecting && sel.set.has(i);
+    const third = ctx === 'queue'
+      ? `<button class="icon-btn" data-act="remove" title="從佇列移除">${ic('x')}</button>`
+      : ctx === 'own'
+        ? `<button class="icon-btn" data-act="rm-pl" title="從這個歌單移除">${ic('x')}</button>`
+        : `<button class="icon-btn" data-act="add" title="加入播放佇列">${ic('plus')}</button>`;
+    return `<div class="row${playing ? ' playing' : ''}${picked ? ' sel' : ''}" data-i="${i}">
+      <div class="c-idx"><span class="num">${i + 1}</span><span class="eq">${eqBars}</span><span class="chk">${ic('check')}</span></div>
       <div class="c-cover" style="${bg(s.pic, 88)}"></div>
       <div class="c-title"><div class="t" title="${esc(s.name)}">${esc(s.name)}</div><div class="a">${esc(s.artist)}</div></div>
       <div class="c-album" title="${esc(s.album)}">${esc(s.album)}</div>
       <div class="c-dur">${s.duration ? fmt(s.duration / 1000) : ''}</div>
       <div class="c-act">
         <button class="icon-btn${fav ? ' on' : ''}" data-act="fav" title="${fav ? '取消最愛' : '加入最愛'}">${ic(fav ? 'heartFill' : 'heart')}</button>
-        ${ctx === 'queue'
-          ? `<button class="icon-btn" data-act="remove" title="從佇列移除">${ic('x')}</button>`
-          : `<button class="icon-btn" data-act="add" title="加入播放佇列">${ic('plus')}</button>`}
+        <button class="icon-btn${inPl.has(s.id) ? ' on' : ''}" data-act="addpl" title="加入歌單">${ic('listPlus')}</button>
+        ${third}
       </div>
     </div>`;
   }).join('') + '</div>';
@@ -1106,6 +1199,7 @@ function head({ kicker, title, sub, cover, actions = '' }) {
   </div>`;
 }
 const playAllBtn = `<button class="btn primary" data-act="playall">${ic('play')}播放全部</button>`;
+const selectBtn = `<button class="btn ghost" data-act="select">${ic('checks')}選取</button>`;
 
 function renderView() {
   const v = state.view;
@@ -1118,7 +1212,7 @@ function renderView() {
       kicker: '搜尋結果',
       title: s.keyword ? `「${s.keyword}」` : '搜尋',
       sub: s.songs.length ? `共 ${s.total} 首，已顯示 ${s.songs.length} 首　·　點一下歌曲即播放` : '',
-      actions: s.songs.length ? playAllBtn : '',
+      actions: s.songs.length ? playAllBtn + selectBtn : '',
     });
     if (s.songs.length) html += songRows(s.songs, 'search');
     if (s.loading) html += '<div class="spinner"></div>';
@@ -1133,7 +1227,7 @@ function renderView() {
     const f = state.favorites;
     main.innerHTML = head({
       kicker: '收藏', title: '我的最愛', sub: `${f.length} 首歌曲`,
-      actions: f.length ? playAllBtn : '',
+      actions: f.length ? playAllBtn + selectBtn : '',
     }) + (f.length ? songRows(f, 'favorites') : '<div class="empty">還沒有收藏的歌曲<br>點歌曲旁的愛心即可加入</div>');
     return;
   }
@@ -1143,7 +1237,10 @@ function renderView() {
     main.innerHTML = head({
       kicker: '播放佇列', title: '接下來播放',
       sub: `${q.length} 首歌曲　·　${MODES[state.mode]}`,
-      actions: q.length ? `<button class="btn ghost" data-act="clear-queue">${ic('trash')}清空佇列</button>` : '',
+      actions: q.length
+        ? `<button class="btn ghost" data-act="save-queue">${ic('save')}存成歌單</button>` + selectBtn +
+          `<button class="btn ghost" data-act="clear-queue">${ic('trash')}清空佇列</button>`
+        : '',
     }) + (q.length ? songRows(q, 'queue') : '<div class="empty">佇列是空的</div>');
     return;
   }
@@ -1151,11 +1248,23 @@ function renderView() {
   if (v.startsWith('pl:')) {
     const pl = state.playlists.find(p => 'pl:' + p.id === v);
     if (!pl) { state.view = 'home'; renderView(); return; }
+    if (isOwn(pl)) {
+      const total = pl.tracks.reduce((a, t) => a + (t.duration || 0), 0);
+      main.innerHTML = head({
+        kicker: '我的歌單', title: pl.name, cover: plCover(pl),
+        sub: `${pl.tracks.length} 首${total ? '　·　' + fmtTotal(total) : ''}`,
+        actions: (pl.tracks.length ? playAllBtn + selectBtn : '') +
+          `<button class="btn ghost" data-act="rename-pl">${ic('edit')}重新命名</button>` +
+          `<button class="btn ghost" data-act="delete-pl">${ic('trash')}刪除</button>`,
+      }) + (pl.tracks.length ? songRows(pl.tracks, 'own')
+        : `<div class="empty">這個歌單還沒有歌<br>在搜尋結果或我的最愛，點歌曲旁的 <span class="inline-ic">${ic('listPlus')}</span> 加入<br>或按「選取」一次加很多首</div>`);
+      return;
+    }
     const partial = pl.trackCount > pl.tracks.length ? `（歌單共 ${pl.trackCount} 首，API 回傳 ${pl.tracks.length} 首）` : '';
     main.innerHTML = head({
       kicker: '歌單', title: pl.name, cover: pl.cover,
       sub: `${esc(pl.creator)}${pl.creator ? '　·　' : ''}${pl.tracks.length} 首${partial}`,
-      actions: (pl.tracks.length ? playAllBtn : '') +
+      actions: (pl.tracks.length ? playAllBtn + selectBtn : '') +
         `<button class="btn ghost" data-act="refresh-pl" title="重新抓取歌單（消耗 1 次額度）">${ic('refresh')}重新整理</button>` +
         `<button class="btn ghost" data-act="delete-pl">${ic('trash')}移除</button>`,
     }) + (pl.tracks.length ? songRows(pl.tracks, 'playlist') : '<div class="empty">這個歌單沒有歌曲</div>');
@@ -1171,20 +1280,20 @@ function renderView() {
   </div>`;
   if (state.playlists.length) {
     html += '<div class="h2">我的歌單</div><div class="cards" style="margin-bottom:36px">' +
-      state.playlists.map(p => `<div class="card" data-pl="${esc(p.id)}">
-        <div class="cv" style="${bg(p.cover, 300)}"></div>
-        <div class="nm">${esc(p.name)}</div><div class="ds">${p.tracks.length} 首</div></div>`).join('') +
-      `<div class="card" data-act="import"><div class="cv" style="display:flex;align-items:center;justify-content:center;color:var(--dim)">${ic('plus')}</div><div class="nm">匯入歌單</div><div class="ds">貼上歌單 ID 或連結</div></div>` +
+      sortedPlaylists().map(p => `<div class="card" data-pl="${esc(p.id)}">
+        <div class="cv" style="${bg(plCover(p), 300)}"></div>
+        <div class="nm">${esc(p.name)}</div><div class="ds">${p.tracks.length} 首${isOwn(p) ? '' : '　·　網易雲'}</div></div>`).join('') +
+      `<div class="card" data-act="new-pl"><div class="cv" style="display:flex;align-items:center;justify-content:center;color:var(--dim)">${ic('plus')}</div><div class="nm">新增歌單</div><div class="ds">自己建立，或匯入網易雲歌單</div></div>` +
       '</div>';
   }
   html += `<div class="h2">使用說明</div><div class="tips">
     <div class="tip"><b>搜尋</b>按 <kbd>/</kbd> 聚焦搜尋框，點歌曲立即播放；按 ＋ 加到佇列尾端。</div>
-    <div class="tip"><b>匯入歌單</b>左側「我的歌單」旁的 ＋，貼上網易雲歌單 ID 或分享連結。</div>
+    <div class="tip"><b>歌單分類</b>左側「我的歌單」旁的 ＋ 建立歌單（也能匯入網易雲歌單）。歌曲旁的 <span class="inline-ic">${ic('listPlus')}</span> 加入歌單，按「選取」可一次加很多首。</div>
     <div class="tip"><b>快捷鍵</b><kbd>空白</kbd> 播放/暫停　<kbd>←</kbd><kbd>→</kbd> 快退/快進 5 秒<br><kbd>Ctrl</kbd>+<kbd>←</kbd><kbd>→</kbd> 上/下一首　<kbd>L</kbd> 歌詞</div>
     <div class="tip"><b>省額度</b>預設優先用免費的 bugpk，失敗才用 chksz 額度（播放列音質標籤變藍色）。解析過的歌 25 分鐘內重播不消耗。</div>
   </div>`;
   if (!state.playlists.length) {
-    html += `<div class="h2">開始</div><div class="view-actions"><button class="btn primary" data-act="import">${ic('plus')}匯入第一個歌單</button></div>`;
+    html += `<div class="h2">開始</div><div class="view-actions"><button class="btn primary" data-act="new-pl">${ic('plus')}建立第一個歌單</button><button class="btn ghost" data-act="import">匯入網易雲歌單</button></div>`;
   }
   main.innerHTML = html;
 }
@@ -1208,8 +1317,14 @@ main.addEventListener('click', async e => {
     const song = viewSongs[i];
     switch (btn.dataset.act) {
       case 'fav': toggleFav(song); break;
+      case 'addpl': openPlPicker([song]); break;
       case 'add': addToQueue(song); break;
       case 'remove': removeFromQueue(i); break;
+      case 'rm-pl': { const pl = findPl(state.view.slice(3)); if (pl) removeFromPlaylist(pl, [i]); break; }
+      case 'select': startSelect(); break;
+      case 'new-pl': openNewPl(); break;
+      case 'save-queue': openNewPl({ songs: state.queue }); break;
+      case 'rename-pl': openNewPl({ rename: state.view.slice(3) }); break;
       case 'playall': playList(viewSongs, 0); break;
       case 'more': doSearch(state.search.keyword, true); break;
       case 'clear-queue': if (confirm('確定清空播放佇列？')) clearQueue(); break;
@@ -1226,6 +1341,12 @@ main.addEventListener('click', async e => {
   }
   if (row) {
     const i = +row.dataset.i;
+    if (sel && sel.view === state.view) {
+      if (sel.set.has(i)) sel.set.delete(i); else sel.set.add(i);
+      row.classList.toggle('sel', sel.set.has(i));
+      renderSelBar();
+      return;
+    }
     if (viewCtx === 'search') insertNextAndPlay(viewSongs[i]);
     else if (viewCtx === 'queue') playAt(i);
     else playList(viewSongs, i);
@@ -1238,9 +1359,9 @@ function renderSidebar() {
   $('#queueCount').textContent = state.queue.length || '';
   const nav = $('#playlistNav');
   nav.innerHTML = state.playlists.length
-    ? state.playlists.map(p => `<button class="pl-item${state.view === 'pl:' + p.id ? ' active' : ''}" data-pl="${esc(p.id)}" title="${esc(p.name)}">
-        <span class="thumb" style="${bg(p.cover, 80)}"></span><span class="name">${esc(p.name)}</span></button>`).join('')
-    : '<div class="pl-empty">按上方 ＋ 匯入網易雲歌單</div>';
+    ? sortedPlaylists().map(p => `<button class="pl-item${state.view === 'pl:' + p.id ? ' active' : ''}" data-pl="${esc(p.id)}" title="${esc(p.name)}">
+        <span class="thumb" style="${bg(plCover(p), 80)}"></span><span class="name">${esc(p.name)}</span></button>`).join('')
+    : '<div class="pl-empty">按上方 ＋ 建立歌單或匯入網易雲歌單</div>';
 }
 $('#nav').addEventListener('click', e => {
   const b = e.target.closest('[data-view]');
@@ -1321,8 +1442,139 @@ function openImport() {
   importDlg.returnValue = '';
   importDlg.showModal();
 }
-$('#importBtn').addEventListener('click', openImport);
-$('#mImportBtn').addEventListener('click', openImport);
+$('#newPlBtn').addEventListener('click', () => openNewPl());
+$('#mNewPlBtn').addEventListener('click', () => openNewPl());
+
+/* ----- 新增／重新命名歌單 ----- */
+const newPlDlg = $('#newPlDlg');
+let newPlOpts = {};
+function openNewPl(opts = {}) {
+  newPlOpts = opts;
+  const pl = opts.rename ? findPl(opts.rename) : null;
+  const n = (opts.songs || []).length;
+  $('#newPlTitle').textContent = pl ? '重新命名歌單' : n ? `存成新歌單（${n} 首）` : '新增歌單';
+  $('#newPlName').value = pl ? pl.name : '';
+  $('#newPlOk').textContent = pl ? '儲存' : '建立';
+  $('#newPlImportHint').hidden = !!pl || n > 0;
+  newPlDlg.returnValue = '';
+  newPlDlg.showModal();
+}
+newPlDlg.addEventListener('close', () => {
+  if (newPlDlg.returnValue !== 'ok') return;
+  const name = $('#newPlName').value.trim();
+  if (!name) { toast('請輸入歌單名稱'); return; }
+  if (newPlOpts.rename) {
+    const pl = findPl(newPlOpts.rename);
+    if (!pl) return;
+    pl.name = name;
+    pl.updated = Date.now();
+    savePlaylists();
+    toast('已重新命名');
+    return;
+  }
+  const pl = createPlaylist(name, newPlOpts.songs || []);
+  closeNp();
+  showView('pl:' + pl.id);
+  toast(pl.tracks.length ? `已建立「${pl.name}」（${pl.tracks.length} 首）` : `已建立「${pl.name}」`);
+});
+$('#newPlImport').addEventListener('click', () => { newPlDlg.close('cancel'); openImport(); });
+
+/* ----- 加入歌單（可以同時放進好幾個） ----- */
+const plPickDlg = $('#plPickDlg');
+let pickSongs = [];
+let pickChanged = false;
+function openPlPicker(songs) {
+  pickSongs = songs.filter(Boolean);
+  if (!pickSongs.length) return;
+  pickChanged = false;
+  $('#plPickTitle').textContent = pickSongs.length === 1 ? `加入歌單：${pickSongs[0].name}` : `把 ${pickSongs.length} 首加入歌單`;
+  $('#plPickNew').value = '';
+  renderPick();
+  plPickDlg.returnValue = '';
+  plPickDlg.showModal();
+}
+function renderPick() {
+  const own = state.playlists.filter(isOwn);
+  $('#plPickList').innerHTML = own.length
+    ? own.map(p => {
+      const ids = new Set(p.tracks.map(t => t.id));
+      const n = pickSongs.filter(s => ids.has(s.id)).length;
+      const cls = n === pickSongs.length ? ' on' : n ? ' part' : '';
+      return `<button type="button" class="pl-pick-item${cls}" data-id="${esc(p.id)}">
+        <span class="thumb" style="${bg(plCover(p), 80)}"></span>
+        <span class="name">${esc(p.name)}</span><span class="cnt">${p.tracks.length} 首</span>
+        <span class="ck">${ic('check')}</span></button>`;
+    }).join('')
+    : '<div class="pl-pick-empty">還沒有自己的歌單，在上面輸入名稱建立一個</div>';
+}
+$('#plPickList').addEventListener('click', e => {
+  const b = e.target.closest('[data-id]');
+  const pl = b && findPl(b.dataset.id);
+  if (!pl) return;
+  const ids = new Set(pl.tracks.map(t => t.id));
+  if (pickSongs.every(s => ids.has(s.id))) {
+    const rm = new Set(pickSongs.map(s => s.id));
+    pl.tracks = pl.tracks.filter(t => !rm.has(t.id));
+    toast(`已從「${pl.name}」移除`);
+  } else {
+    const add = pickSongs.filter(s => !ids.has(s.id));
+    pl.tracks.push(...add.map(cloneSong));
+    toast(pickSongs.length > 1 ? `已加入「${pl.name}」：${add.length} 首` : `已加入「${pl.name}」`);
+  }
+  pl.updated = Date.now();
+  pickChanged = true;
+  savePlaylists();
+  renderPick();
+});
+function pickCreate() {
+  const name = $('#plPickNew').value.trim();
+  if (!name) { $('#plPickNew').focus(); return; }
+  const pl = createPlaylist(name, pickSongs);
+  pickChanged = true;
+  $('#plPickNew').value = '';
+  $('#plPickNew').blur();
+  renderPick();
+  toast(`已建立「${pl.name}」${pickSongs.length > 1 ? `並加入 ${pickSongs.length} 首` : ''}`);
+}
+$('#plPickCreate').addEventListener('click', pickCreate);
+// 在名稱欄按 Enter 是「建立」，不是關掉對話框
+$('#plPickForm').addEventListener('submit', e => {
+  if (document.activeElement === $('#plPickNew') && $('#plPickNew').value.trim()) {
+    e.preventDefault();
+    pickCreate();
+  }
+});
+plPickDlg.addEventListener('close', () => {
+  if (pickChanged && sel) exitSelect();
+});
+
+/* ----- 選取模式的工具列 ----- */
+$('#selBar').addEventListener('click', e => {
+  const b = e.target.closest('[data-sel]');
+  if (!b || !sel) return;
+  switch (b.dataset.sel) {
+    case 'all':
+      if (sel.set.size === viewSongs.length) sel.set.clear();
+      else viewSongs.forEach((_, i) => sel.set.add(i));
+      renderView();
+      break;
+    case 'add':
+      openPlPicker([...sel.set].sort((a, b) => a - b).map(i => viewSongs[i]));
+      break;
+    case 'remove': {
+      const pl = findPl(state.view.slice(3));
+      if (!pl || !isOwn(pl) || !sel.set.size) break;
+      const idx = [...sel.set];
+      sel.set = new Set();
+      removeFromPlaylist(pl, idx);
+      break;
+    }
+    case 'done':
+      exitSelect();
+      return;
+  }
+  renderSelBar();
+});
 
 /* ----- 產生家人設定連結 ----- */
 const familyDlg = $('#familyDlg');

@@ -163,7 +163,7 @@ input, select { font: inherit; color: inherit; }
 .songs { display: flex; flex-direction: column; }
 .row {
   display: grid;
-  grid-template-columns: 40px 44px minmax(0, 3fr) minmax(0, 2fr) 56px 84px;
+  grid-template-columns: 40px 44px minmax(0, 3fr) minmax(0, 2fr) 56px 116px;
   align-items: center; gap: 12px;
   padding: 6px 10px; border-radius: 8px; cursor: pointer;
 }
@@ -401,7 +401,8 @@ body.is-playing .np-cover { transform: scale(1); }
   .sidebar-footer #settingsBtn { display: none; }
   .quota, .sync-status { padding: 0 4px; }
   .main { padding: 18px 14px 30px; }
-  .row { grid-template-columns: 30px 40px minmax(0, 1fr) 72px; }
+  .row { grid-template-columns: 30px 40px minmax(0, 1fr) 102px; gap: 10px; }
+  .c-act .icon-btn { width: 32px; height: 34px; }
   .c-album, .c-dur { display: none; }
   .c-act { opacity: 1; }
   .view-cover { width: 96px; height: 96px; }
@@ -425,3 +426,59 @@ body.is-playing .np-cover { transform: scale(1); }
 .paste-row { display: flex; gap: 8px; }
 .paste-row input { flex: 1; min-width: 0; }
 .paste-row .btn { height: 40px; }
+
+/* 自建歌單：選取模式 */
+.c-idx .chk {
+  display: none; width: 22px; height: 22px; margin: auto; border-radius: 50%;
+  border: 2px solid var(--dim); align-items: center; justify-content: center;
+}
+.c-idx .chk .ic { width: 14px; height: 14px; opacity: 0; }
+.songs.selecting .c-idx .num, .songs.selecting .c-idx .eq { display: none !important; }
+.songs.selecting .c-idx .chk { display: flex; }
+.songs.selecting .c-act { visibility: hidden; }
+.songs.selecting .row { user-select: none; }
+.songs.selecting .row.sel { background: var(--hover); }
+.songs.selecting .row.sel .chk { background: var(--accent); border-color: var(--accent); color: #fff; }
+.songs.selecting .row.sel .chk .ic { opacity: 1; }
+.sel-bar {
+  position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(var(--player-h) + 14px); z-index: 40;
+  display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 8px;
+  background: #232833; border: 1px solid var(--border); border-radius: 999px;
+  padding: 8px 10px 8px 18px; box-shadow: 0 12px 36px rgba(0,0,0,.5);
+  width: max-content; max-width: calc(100vw - 24px);
+}
+.sel-bar[hidden] { display: none; }
+.sel-bar .btn { height: 34px; padding: 0 14px; }
+.sel-bar .btn[hidden] { display: none; }
+#selCount { color: var(--sub); font-size: 13px; margin-right: 4px; white-space: nowrap; }
+body.selecting .main { padding-bottom: 120px; }
+
+/* 加入歌單對話框 */
+.pl-pick { display: flex; flex-direction: column; gap: 2px; margin-top: 14px; max-height: 46vh; overflow-y: auto; }
+.pl-pick-item {
+  display: flex; align-items: center; gap: 12px; width: 100%;
+  padding: 8px 10px; border-radius: 8px; text-align: left; color: var(--text);
+}
+.pl-pick-item:hover { background: var(--hover); }
+.pl-pick-item .thumb { width: 40px; height: 40px; border-radius: 6px; flex: none; background: var(--panel-2) center/cover; }
+.pl-pick-item .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pl-pick-item .cnt { color: var(--dim); font-size: 12px; white-space: nowrap; }
+.pl-pick-item .ck {
+  width: 24px; height: 24px; flex: none; border-radius: 50%; border: 2px solid var(--dim);
+  display: flex; align-items: center; justify-content: center;
+}
+.pl-pick-item .ck .ic { width: 14px; height: 14px; opacity: 0; }
+.pl-pick-item.part .ck { border-color: var(--accent); }
+.pl-pick-item.on .ck { background: var(--accent); border-color: var(--accent); color: #fff; }
+.pl-pick-item.on .ck .ic { opacity: 1; }
+.pl-pick-empty { color: var(--dim); font-size: 13px; padding: 18px 4px; text-align: center; }
+.link-btn { color: var(--accent); text-decoration: underline; font-size: inherit; padding: 0; }
+.inline-ic .ic { width: 16px; height: 16px; vertical-align: -3px; }
+@media (max-width: 860px) {
+  .sel-bar { border-radius: 16px; padding: 8px 10px; width: calc(100vw - 24px); }
+  #selCount { width: 100%; text-align: center; margin: 0 0 2px; }
+}
+body.selecting .toast { bottom: calc(var(--player-h) + 84px); }
+@media (max-width: 860px) {
+  body.selecting .toast { bottom: calc(var(--player-h) + 120px); }
+}

@@ -25,13 +25,13 @@
         <button class="nav-item" data-view="search"><span data-icon="search"></span>搜尋結果</button>
         <button class="nav-item" data-view="favorites"><span data-icon="heart"></span>我的最愛<span class="count" id="favCount"></span></button>
         <button class="nav-item" data-view="queue"><span data-icon="list"></span>播放佇列<span class="count" id="queueCount"></span></button>
-        <button class="nav-item mobile-only" id="mImportBtn"><span data-icon="plus"></span>匯入歌單</button>
+        <button class="nav-item mobile-only" id="mNewPlBtn"><span data-icon="plus"></span>新增歌單</button>
         <button class="nav-item mobile-only" id="mSettingsBtn"><span data-icon="settings"></span>設定</button>
       </nav>
 
       <div class="section-title">
         <span>我的歌單</span>
-        <button class="icon-btn sm" id="importBtn" title="匯入歌單" data-icon="plus"></button>
+        <button class="icon-btn sm" id="newPlBtn" title="新增歌單" data-icon="plus"></button>
       </div>
       <div class="playlist-nav" id="playlistNav"></div>
 
@@ -59,6 +59,15 @@
     </div>
   </section>
 
+  <!-- 選取模式的工具列 -->
+  <div class="sel-bar" id="selBar" hidden>
+    <span id="selCount"></span>
+    <button type="button" class="btn ghost" data-sel="all" id="selAll">全選</button>
+    <button type="button" class="btn primary" data-sel="add" id="selAdd">加入歌單</button>
+    <button type="button" class="btn ghost" data-sel="remove" id="selRemove">從歌單移除</button>
+    <button type="button" class="btn ghost" data-sel="done">完成</button>
+  </div>
+
   <!-- 播放列 -->
   <footer class="player">
     <div class="p-left">
@@ -68,6 +77,7 @@
         <div class="p-artist" id="pArtist">搜尋或匯入歌單開始聽歌</div>
       </div>
       <button class="icon-btn" id="pFav" title="加入我的最愛" data-icon="heart"></button>
+      <button class="icon-btn" id="pAddPl" title="加入歌單" data-icon="listPlus"></button>
     </div>
 
     <div class="p-center">
@@ -155,6 +165,39 @@
         <span class="spacer"></span>
         <button type="button" class="btn ghost" data-close>取消</button>
         <button value="ok" class="btn primary">匯入</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 新增／重新命名歌單 -->
+  <dialog class="dlg" id="newPlDlg">
+    <form method="dialog">
+      <h3 id="newPlTitle">新增歌單</h3>
+      <label class="field">歌單名稱
+        <input id="newPlName" maxlength="40" placeholder="例如：開車、睡前、KTV" autocomplete="off" enterkeyhint="done">
+      </label>
+      <p class="hint" id="newPlImportHint">想把網易雲上的歌單搬過來？<button type="button" class="link-btn" id="newPlImport">匯入網易雲歌單</button></p>
+      <div class="dlg-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>取消</button>
+        <button value="ok" class="btn primary" id="newPlOk">建立</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 加入歌單 -->
+  <dialog class="dlg" id="plPickDlg">
+    <form method="dialog" id="plPickForm">
+      <h3 id="plPickTitle">加入歌單</h3>
+      <div class="field" style="margin-bottom:0"><span class="paste-row">
+        <input id="plPickNew" maxlength="40" placeholder="新歌單名稱" autocomplete="off" enterkeyhint="done">
+        <button type="button" class="btn ghost" id="plPickCreate">建立</button>
+      </span></div>
+      <div class="pl-pick" id="plPickList"></div>
+      <div class="dlg-actions">
+        <span class="hint" style="margin:0">點一下加入，再點一下移除</span>
+        <span class="spacer"></span>
+        <button value="ok" class="btn primary">完成</button>
       </div>
     </form>
   </dialog>
