@@ -9,13 +9,19 @@ import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.LoadEventInfo
+import androidx.media3.exoplayer.source.MediaLoadData
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import java.io.IOException
 
 /**
  * 原生播放服務（Media3）。
@@ -42,8 +48,8 @@ class PlaybackService : MediaSessionService() {
             .setUpstreamDataSourceFactory(http)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         val sources = DefaultMediaSourceFactory(cached)
-            // 弱網路下連線斷掉時多重試幾次，而不是直接報錯
-            .setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(/* minimumLoadableRetryCount = */ 10))
+            // 網路斷掉就一直等它回來（像 YouTube Music）；網址過期（403 等）則馬上回報讓網頁換新網址
+            .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
         // 預設只往前緩衝 50 秒；改成盡量把整首歌載完（上限 48 MB，約 20 分鐘的 320k）
         val loadControl = DefaultLoadControl.Builder()
@@ -70,6 +76,7 @@ class PlaybackService : MediaSessionService() {
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
+        exo.addAnalyticsListener(DownloadLogger())
 
         val openApp = PendingIntent.getActivity(
             this, 0,
@@ -99,6 +106,55 @@ class PlaybackService : MediaSessionService() {
         }
         session = null
         super.onDestroy()
+    }
+}
+
+/**
+ * 下載出錯時怎麼辦：
+ * - 伺服器回 4xx/5xx（多半是網址過期的 403）：不要重試，馬上報錯，讓網頁重新解析網址
+ * - 網路斷線、逾時：一直重試（間隔最多 5 秒），網路回來就自動接著下載，不會因為斷線太久就停掉
+ */
+@OptIn(UnstableApi::class)
+class PatientLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+        val badStatus = generateSequence(loadErrorInfo.exception as Throwable?) { it.cause }
+            .any { it is HttpDataSource.InvalidResponseCodeException }
+        if (badStatus) return C.TIME_UNSET
+        val d = super.getRetryDelayMsFor(loadErrorInfo)
+        return if (d == C.TIME_UNSET) d else minOf(loadErrorInfo.errorCount * 1000L, 5000L)
+    }
+
+    override fun getMinimumLoadableRetryCount(dataType: Int): Int = Int.MAX_VALUE
+}
+
+/** 把下載失敗／恢復寫進網頁的診斷紀錄（連續失敗時只記第 1 次和每 10 次，避免洗版） */
+@OptIn(UnstableApi::class)
+class DownloadLogger : AnalyticsListener {
+    private var streak = 0
+
+    override fun onLoadError(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData,
+        error: IOException,
+        wasCanceled: Boolean,
+    ) {
+        streak++
+        if (streak == 1 || streak % 10 == 0) {
+            val why = generateSequence(error as Throwable?) { it.cause }
+                .firstNotNullOfOrNull { (it as? HttpDataSource.InvalidResponseCodeException)?.let { e -> "HTTP ${e.responseCode}" } }
+                ?: (error.javaClass.simpleName + (error.message?.let { " " + it.take(60) } ?: ""))
+            App.instance.hub.log("下載失敗（第 $streak 次）：$why")
+        }
+    }
+
+    override fun onLoadCompleted(
+        eventTime: AnalyticsListener.EventTime,
+        loadEventInfo: LoadEventInfo,
+        mediaLoadData: MediaLoadData,
+    ) {
+        if (streak > 0) App.instance.hub.log("下載恢復並完成（之前失敗 $streak 次）")
+        streak = 0
     }
 }
 

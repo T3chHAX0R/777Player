@@ -162,6 +162,9 @@ class PlayerHub(private val app: App) {
         emit("state", json)
     }
 
+    /** 寫一行到網頁的診斷紀錄（任何執行緒都可以呼叫） */
+    fun log(msg: String) = emit("log", JSONObject().put("msg", msg).toString())
+
     /** 通知列／耳機的上一首、下一首（由 QueueBridgePlayer 呼叫） */
     fun sendCommand(cmd: String) {
         main.post { emit("command", JSONObject().put("cmd", cmd).toString()) }

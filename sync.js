@@ -320,6 +320,45 @@ $('#syncNowBtn').addEventListener('click', () => syncNow({ silent: false }).then
   if (sync.status === 'ok') toast('同步完成');
 }));
 
+/* ---------- 回報播放問題：把本機的診斷紀錄上傳到自己的同步 gist（不含任何 Key / Token） ---------- */
+function deviceTag() {
+  let t = localStorage.getItem('777p:deviceTag');
+  if (!t) {
+    const kind = window.AndroidPlayer ? 'app' : /Android/i.test(navigator.userAgent) ? 'android' : 'pc';
+    t = kind + '-' + Math.random().toString(36).slice(2, 6);
+    localStorage.setItem('777p:deviceTag', t);
+  }
+  return t;
+}
+async function uploadDiagLog() {
+  dlogFlush();
+  const app = window.AndroidPlayer && window.AndroidPlayer.version ? 'App ' + window.AndroidPlayer.version() : '網頁';
+  const text = [
+    '777Player 診斷紀錄',
+    `裝置：${deviceTag()}　${app}　${navigator.userAgent}`,
+    `同步名稱：${syncProfile() || '（預設）'}　音質：${state.level}　來源：${state.source}`,
+    `上傳時間：${new Date().toLocaleString('sv')}`,
+    '',
+    ...dlogBuf,
+  ].join('\n');
+  if (!sync.token) {
+    await copyText(text);
+    toast('沒有設定雲端同步，已把紀錄複製到剪貼簿');
+    return;
+  }
+  const gistId = sync.meta.gistId || await findOrCreateGist();
+  if (!gistId) throw new Error('還沒同步過，先按一次「立即同步」');
+  const p = syncProfile();
+  const file = `777player-${p ? p + '-' : ''}log-${deviceTag()}.txt`;
+  await gh(`/gists/${gistId}`, { method: 'PATCH', body: JSON.stringify({ files: { [file]: { content: text } } }) });
+  toast('已上傳播放紀錄，跟 Claude 說一聲就能查');
+}
+$('#diagBtn').addEventListener('click', async () => {
+  const b = $('#diagBtn');
+  b.disabled = true;
+  try { await uploadDiagLog(); } catch (e) { toast('上傳失敗：' + e.message); } finally { b.disabled = false; }
+});
+
 $('#setGhToken').value = sync.token;
 $('#setProfile').value = syncProfile();
 setSyncStatus(sync.token ? 'idle' : '');

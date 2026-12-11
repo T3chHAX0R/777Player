@@ -77,6 +77,23 @@ const store = {
   onChange: null, // sync.js 會掛上來，用來偵測要同步的變動
 };
 
+/* ---------- 播放診斷紀錄：只存在本機（最近 500 筆），按「回報播放問題」才會上傳到自己的同步 gist ---------- */
+const DLOG_KEY = '777p:dlog';
+const dlogBuf = (() => { try { return JSON.parse(localStorage.getItem(DLOG_KEY)) || []; } catch { return []; } })();
+let dlogTimer = null;
+function dlogFlush() {
+  clearTimeout(dlogTimer);
+  dlogTimer = null;
+  try { localStorage.setItem(DLOG_KEY, JSON.stringify(dlogBuf)); } catch { /* 空間不足就算了 */ }
+}
+function dlog(...parts) {
+  const ts = new Date().toLocaleString('sv').slice(5); // 12-11 14:03:05
+  dlogBuf.push(ts + ' ' + parts.map(x => (typeof x === 'string' ? x : JSON.stringify(x))).join(' '));
+  if (dlogBuf.length > 500) dlogBuf.splice(0, dlogBuf.length - 500);
+  if (!dlogTimer) dlogTimer = setTimeout(dlogFlush, 3000);
+}
+const warn = msg => { console.warn(msg); dlog(msg); };
+
 /* ---------- 家人設定連結（網址 #setup=...，不會送到任何伺服器） ---------- */
 const SITE_URL = 'https://t3chhax0r.github.io/777Player/';
 const b64urlEncode = obj => btoa(unescape(encodeURIComponent(JSON.stringify(obj)))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -238,19 +255,30 @@ async function api(name, params) {
   }
   const url = new URL(API_BASE + name);
   for (const [k, v] of Object.entries({ ...params, apikey: state.apiKey })) url.searchParams.set(k, v);
-  bumpQuota();
+  // 網路不穩時請求可能卡住不回：15 秒沒回應就放棄重試一次
   let res, json;
-  try {
-    res = await fetch(url);
-  } catch {
-    throw new Error('網路錯誤，無法連線到 API');
+  for (let attempt = 0; ; attempt++) {
+    bumpQuota();
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 15000);
+    try {
+      res = await fetch(url, { signal: ctl.signal });
+      break;
+    } catch (e) {
+      const why = e.name === 'AbortError' ? '15 秒沒回應' : '連線失敗';
+      warn(`[chksz] ${name} ${why}${attempt ? '，放棄' : '，重試'}`);
+      if (attempt >= 1) throw new Error(e.name === 'AbortError' ? 'API 沒有回應（網路不穩？）' : '網路錯誤，無法連線到 API');
+      await new Promise(r => setTimeout(r, 1000));
+    } finally {
+      clearTimeout(timer);
+    }
   }
   try {
     json = await res.json();
   } catch {
     throw new Error(`API 回傳格式錯誤（HTTP ${res.status}）`);
   }
-  if (json.code !== 200) throw new Error(json.msg || `API 錯誤（${json.code}）`);
+  if (json.code !== 200) { warn(`[chksz] ${name} 錯誤：${json.msg || json.code}`); throw new Error(json.msg || `API 錯誤（${json.code}）`); }
   return json.data;
 }
 
@@ -288,10 +316,10 @@ async function withFallback(label, bugFn, chkFn, headStart = 3000) {
   clearTimeout(timer);
   if (first && !first.e) return first.v;
   if (first) {
-    console.warn(`[bugpk] ${label}失敗，改用 chksz：${first.e.message}`);
+    warn(`[bugpk] ${label}失敗，改用 chksz：${first.e.message}`);
     return chkFn();
   }
-  console.warn(`[bugpk] ${label}超過 ${headStart / 1000} 秒，同時改問 chksz`);
+  warn(`[bugpk] ${label}超過 ${headStart / 1000} 秒，同時改問 chksz`);
   return Promise.any([bug, chkFn()]).catch(agg => { throw agg.errors[1] || agg.errors[0]; });
 }
 
@@ -310,14 +338,29 @@ function checkPlayableUrl(url) {
   if (!url) throw new Error('沒有播放連結');
   if (/\/song\/media\/outer\/url/.test(url)) throw new Error('只拿到外鏈佔位網址（多半無版權）');
   const t = urlTime(url);
-  if (t && t < Date.now() + 2 * 60_000) throw new Error('拿到的是已過期的快取網址');
+  if (t && t < Date.now() + 8 * 60_000) throw new Error('拿到的是快過期的快取網址');
 }
 const LEVEL_ZH = [['超清母带', 'jymaster'], ['沉浸', 'sky'], ['环绕', 'jyeffect'], ['Hi-Res', 'hires'], ['无损', 'lossless'], ['极高', 'exhigh'], ['标准', 'standard']];
 const levelFromZh = s => (LEVEL_ZH.find(([k]) => String(s || '').includes(k)) || [])[1] || state.level;
 
+// bugpk 連續 3 首拿不到網址就先停用 30 分鐘，直接用 chksz（省下每首 1～3 秒的等待）
+const bugpkHealth = { fails: 0, until: 0 };
+const bugpkSongDown = () => Date.now() < bugpkHealth.until;
 async function bugpkSong(song) {
-  const j = await bugpk({ ids: song.id, level: state.level, type: 'json' });
-  checkPlayableUrl(j.url);
+  if (bugpkSongDown()) throw new Error('bugpk 暫停使用中');
+  let j;
+  try {
+    j = await bugpk({ ids: song.id, level: state.level, type: 'json' });
+    checkPlayableUrl(j.url);
+    bugpkHealth.fails = 0;
+  } catch (e) {
+    if (++bugpkHealth.fails >= 3) {
+      bugpkHealth.fails = 0;
+      bugpkHealth.until = Date.now() + 30 * 60_000;
+      warn('[bugpk] 連續 3 首拿不到播放網址，30 分鐘內改用 chksz');
+    }
+    throw e;
+  }
   if (!song.pic && j.pic) song.pic = j.pic;
   // 回應已附歌詞，順便存起來，之後開歌詞不用再呼叫
   if (typeof j.lyric === 'string' && !lyricMem.has(song.id)) saveLyric(song.id, buildLyric(j.lyric, j.tlyric));
@@ -343,24 +386,33 @@ function maybePrefetch() {
   if (hit && hit.exp > now + (left + 60) * 1000) { syncNativeNext(); return; }
   if (hit && hit.exp > now + 60_000) syncNativeNext();   // 快過期也先交出去，讓原生端開始下載
   if (hit && left > 120) return;                        // 最後 2 分鐘再換新網址
-  const t = prefetchTried.get(key) || {};
+  const t = prefetchTried.get(key) || { chkN: 0 };
   prefetchTried.set(key, t);
   if (t.busy) return;
   const done = info => {
-    if (info && !info.exp) { info.exp = urlExpiry(info.url); urlCache.set(key, info); }
+    if (info && !info.exp) {
+      info.url = String(info.url).replace(/^http:\/\//, 'https://');
+      info.exp = urlExpiry(info.url);
+      urlCache.set(key, info);
+    }
+    dlog(`預載「${song.name}」完成`);
     syncNativeNext();
   };
-  if (useBugpk() && (!t.bug || now - t.bug > 60_000)) {
+  const bugOk = useBugpk() && !bugpkSongDown();
+  if (bugOk && !t.bugFailed && (!t.bug || now - t.bug > 60_000)) {
     t.bug = now; t.busy = true;
     bugpkSong(song).then(done)
-      .catch(e => console.warn(`[預載] ${song.name}：${e.message}`))
+      .catch(e => { t.bugFailed = true; warn(`[預載] ${song.name}：${e.message}`); })
       .finally(() => { t.busy = false; });
     return;
   }
-  if (inApp && left < 60 && !t.chk && state.apiKey && state.source !== 'bugpk') {
-    t.chk = true; t.busy = true;
+  // App：bugpk 拿不到就馬上用 chksz，讓原生端趁現在先把下一首下載好（網路不好時特別重要）
+  // 網頁：一樣只在最後 1 分鐘才用 chksz
+  const chkReady = inApp ? (!bugOk || t.bugFailed || left < 60) : false;
+  if (chkReady && t.chkN < 3 && (!t.chkAt || now - t.chkAt > 30_000) && state.apiKey && state.source !== 'bugpk') {
+    t.chkN++; t.chkAt = now; t.busy = true;
     getSongUrl(song, useBugpk()).then(() => done())
-      .catch(e => console.warn(`[預載] ${song.name}：${e.message}`))
+      .catch(e => warn(`[預載] ${song.name}（chksz）：${e.message}`))
       .finally(() => { t.busy = false; });
   }
 }
@@ -369,6 +421,7 @@ async function getSongUrl(song, force = false) {
   const key = song.id + '|' + state.level;
   const hit = urlCache.get(key);
   if (!force && hit && hit.exp > Date.now()) return hit;
+  const t0 = Date.now();
   const info = await withFallback('解析',
     async () => {
       // 重試時 bugpk 只會回同一個快取網址，直接改用 chksz
@@ -381,8 +434,10 @@ async function getSongUrl(song, force = false) {
       if (!song.pic && d.picUrl) song.pic = d.picUrl;
       return { url: d.url, level: d.level || state.level, source: 'chksz' };
     });
+  info.url = String(info.url).replace(/^http:\/\//, 'https://');
   info.exp = urlExpiry(info.url);
   urlCache.set(key, info);
+  dlog(`解析「${song.name}」：${info.source} ${info.level} ${Date.now() - t0}ms`);
   return info;
 }
 
@@ -462,7 +517,7 @@ const cloneSong = s => ({ id: s.id, name: s.name, artist: s.artist, album: s.alb
 const audio = window.NativeAudio || $('#audio');
 let playToken = 0;
 let failStreak = 0;
-let errRetryFor = null;
+let errRetry = { id: null, n: 0 };   // 播放出錯時重新解析網址的次數（每首最多 3 次）
 let playHistory = [];
 let loadedSongId = null;   // 目前播放器裡載入的是哪首歌
 
@@ -484,7 +539,8 @@ async function playAt(i, { startAt = 0, fromHistory = false, auto = false, force
 
   const song = current();
   const token = ++playToken;
-  if (changed) errRetryFor = null;
+  if (changed) errRetry = { id: null, n: 0 };
+  dlog(`播放 #${i + 1}「${song.name}」${auto ? '（自動）' : ''}${force ? '（重新解析）' : ''}${startAt ? ' 從 ' + fmt(startAt) : ''}`);
   updateNowPlaying();
   markPlaying();
   setLoading(true);
@@ -506,6 +562,7 @@ async function playAt(i, { startAt = 0, fromHistory = false, auto = false, force
     if (e.name === 'NotAllowedError') { setPlayingUI(false); return; }
     // 音源載入失敗（多半是網址過期或格式不支援）交給 audio 的 error 事件處理
     if (e.name === 'NotSupportedError') return;
+    warn(`播放失敗「${song.name}」：${e.message}`);
     toast(e.message);
     failStreak++;
     // 自動跳下一首，但連續失敗 3 次就停，避免浪費額度
@@ -603,7 +660,8 @@ function onNativeAdvance(id) {
   state.index = i;
   state.lastTime = 0;
   loadedSongId = state.queue[i].id;
-  errRetryFor = null;
+  errRetry = { id: null, n: 0 };
+  dlog(`原生無縫切到 #${i + 1}「${state.queue[i].name}」`);
   failStreak = 0;
   persistQueue();
   store.set('lastTime', 0);
@@ -765,11 +823,16 @@ function updateNowPlaying() {
 /* ----- audio 事件 ----- */
 audio.addEventListener('play', () => setPlayingUI(true));
 audio.addEventListener('pause', () => { setPlayingUI(false); store.set('lastTime', audio.currentTime); });
-audio.addEventListener('playing', () => { setLoading(false); errRetryFor = null; failStreak = 0; });
+audio.addEventListener('playing', () => { setLoading(false); failStreak = 0; });
 audio.addEventListener('waiting', () => setLoading(true));
 audio.addEventListener('canplay', () => setLoading(false));
 audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); });
+let lastTick = 0;
 audio.addEventListener('timeupdate', () => {
+  // 診斷：播放中卻很久沒收到進度，多半是網頁在背景被系統暫停，或卡在緩衝
+  const nowTick = Date.now();
+  if (lastTick && !audio.paused && nowTick - lastTick > 8000) dlog(`⚠ ${Math.round((nowTick - lastTick) / 1000)} 秒沒有進度更新${document.hidden ? '（背景）' : ''}`);
+  lastTick = audio.paused ? 0 : nowTick;
   const d = audio.duration || 0;
   const t = audio.currentTime;
   if (!seeking && d) {
@@ -784,17 +847,32 @@ audio.addEventListener('timeupdate', () => {
   maybePrefetch();
 });
 audio.addEventListener('ended', () => {
+  dlog(`播完「${current() ? current().name : ''}」，由網頁換下一首${document.hidden ? '（背景）' : ''}`);
   if (state.mode === 'one') { audio.currentTime = 0; audio.play().catch(() => {}); }
   else next(true);
 });
 audio.addEventListener('error', () => {
   const s = current();
   if (!s || !audio.getAttribute('src')) return;
-  // 多半是網址過期：重新解析一次並從原位置接著播（每首只重試一次，避免浪費額度）
-  if (errRetryFor !== s.id) {
-    errRetryFor = s.id;
-    playAt(state.index, { startAt: audio.currentTime || state.lastTime, fromHistory: true, force: true, auto: true });
+  const code = audio.error && audio.error.code;
+  warn(`音訊錯誤「${s.name}」code=${code} ${(audio.error && audio.error.message) || ''}`);
+  // 多半是網址過期或網路斷掉：重新解析網址並從原位置接著播（每首最多 3 次，間隔越來越長）
+  if (errRetry.id !== s.id) errRetry = { id: s.id, n: 0 };
+  if (errRetry.n < 3) {
+    const delay = [0, 3000, 10000][errRetry.n++];
+    const pos = audio.currentTime || state.lastTime;
+    const token = playToken;
+    const go = () => {
+      if (token !== playToken || !current() || current().id !== s.id) return;
+      playAt(state.index, { startAt: pos, fromHistory: true, force: true, auto: true });
+    };
+    setLoading(true);
+    if (!navigator.onLine) {
+      toast('網路斷線了，恢復後會自動接著播');
+      window.addEventListener('online', go, { once: true });
+    } else setTimeout(go, delay);
   } else {
+    warn(`「${s.name}」重試 3 次仍失敗，停止`);
     setLoading(false);
     setPlayingUI(false);
     const unsupported = audio.error && audio.error.code === 4;
@@ -1789,6 +1867,14 @@ function init() {
   // 跨日時更新額度顯示；每 5 分鐘向官方同步一次（不消耗額度）
   setInterval(renderQuota, 60_000);
   setInterval(() => { if (!document.hidden) refreshUsage(); }, 5 * 60_000);
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) scheduleUsageRefresh(500); });
+  document.addEventListener('visibilitychange', () => {
+    dlog(document.hidden ? '→ 背景' : '→ 前景');
+    if (document.hidden) dlogFlush();
+    else scheduleUsageRefresh(500);
+  });
+  window.addEventListener('pagehide', dlogFlush);
+  window.addEventListener('online', () => dlog('網路恢復'));
+  window.addEventListener('offline', () => dlog('⚠ 網路斷線'));
+  dlog(`啟動 ${window.AndroidPlayer ? 'App ' + (window.AndroidPlayer.version ? window.AndroidPlayer.version() : '') : '網頁'}`);
 }
 init();

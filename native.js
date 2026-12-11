@@ -33,6 +33,9 @@ window.NativeAudio = (function () {
   // 舊版 App 沒有這兩個功能，就照舊由網頁在播完時決定下一首
   const canQueue = typeof N.setNext === 'function';
   const canRepeat = typeof N.setRepeat === 'function';
+  const log = (...a) => { if (typeof dlog === 'function') dlog(...a); };
+  const ST_NAME = { 1: '閒置', 2: '緩衝中', 3: '就緒', 4: '播完' };
+  let lastSt = 0, lastPwr = null;
 
   function songMeta() {
     const s = typeof current === 'function' ? current() : null;
@@ -108,6 +111,7 @@ window.NativeAudio = (function () {
       const j = item ? JSON.stringify(item) : '';
       if (j === nextJson) return true;
       nextJson = j; nextItem = item;
+      log(item ? `預載下一首交給原生：「${item.title}」` : '清除原生的預載下一首');
       N.setNext(j);
       return true;
     },
@@ -136,6 +140,10 @@ window.NativeAudio = (function () {
       }
       switch (type) {
         case 'state': {
+          if (d.st !== lastSt || d.pwr !== lastPwr) {
+            log(`原生：${ST_NAME[d.st] || d.st}${d.pwr ? '' : '（暫停）'}${typeof d.pos === 'number' ? ' @' + Math.round(d.pos) + 's' : ''}`);
+            lastSt = d.st; lastPwr = d.pwr;
+          }
           // 耳機、通知列、來電等「外部」造成的播放／暫停也要同步回網頁
           if (d.pwr && paused && d.st !== STATE_ENDED) { paused = false; emit('play'); }
           if (!d.pwr && !paused) { paused = true; emit('pause'); }
@@ -153,6 +161,7 @@ window.NativeAudio = (function () {
         }
         case 'time': emit('timeupdate'); break;
         case 'seeked': emit('seeked'); emit('timeupdate'); break;
+        case 'log': log('[原生]', d.msg || ''); break;
         case 'error':
           audio.error = { code: d.code || 2, message: d.message || '' };
           paused = true;
