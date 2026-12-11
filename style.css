@@ -500,3 +500,6 @@ body.selecting .toast { bottom: calc(var(--player-h) + 84px); }
 }
 .songs.reordering .row.dragging .c-drag { cursor: grabbing; color: var(--accent); }
 .reorder-hint { display: inline-flex; align-items: center; gap: 4px; color: var(--dim); font-size: 13px; }
+
+/* App 在背景時網頁仍是「可見」的，暫停所有動畫省電 */
+.app-bg *, .app-bg *::before, .app-bg *::after { animation-play-state: paused !important; }

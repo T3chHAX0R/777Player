@@ -43,6 +43,17 @@ class MainActivity : ComponentActivity() {
         })
     }
 
+    // 網頁在背景也維持「可見」（KeepAliveWebView），所以由這裡告訴網頁 App 現在在前景還是背景
+    override fun onStart() {
+        super.onStart()
+        hub.setForeground(true)
+    }
+
+    override fun onStop() {
+        hub.setForeground(false)
+        super.onStop()
+    }
+
     override fun onDestroy() {
         hub.detach(this)
         super.onDestroy()

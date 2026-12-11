@@ -162,6 +162,11 @@ window.NativeAudio = (function () {
         case 'time': emit('timeupdate'); break;
         case 'seeked': emit('seeked'); emit('timeupdate'); break;
         case 'log': log('[原生]', d.msg || ''); break;
+        case 'app':
+          document.documentElement.classList.toggle('app-bg', !d.fg);
+          log(d.fg ? '→ App 前景' : '→ App 背景');
+          window.dispatchEvent(new CustomEvent('app-visibility', { detail: !!d.fg }));
+          break;
         case 'error':
           audio.error = { code: d.code || 2, message: d.message || '' };
           paused = true;

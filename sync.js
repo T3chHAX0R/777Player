@@ -289,7 +289,12 @@ document.addEventListener('visibilitychange', () => {
   else if (Date.now() - sync.lastPull > 10_000) syncNow();
 });
 window.addEventListener('pagehide', flushOnHide);
-setInterval(() => { if (!document.hidden) syncNow(); }, 2 * 60_000);
+// App 裡網頁在背景也是「可見」的，改看 App 的通知
+window.addEventListener('app-visibility', e => {
+  if (!e.detail) flushOnHide();
+  else if (Date.now() - sync.lastPull > 10_000) syncNow();
+});
+setInterval(() => { if (!document.hidden && !document.documentElement.classList.contains('app-bg')) syncNow(); }, 2 * 60_000);
 
 $('#syncStatus').addEventListener('click', () => syncNow({ silent: false }).then(() => {
   if (sync.status === 'ok') toast('同步完成');

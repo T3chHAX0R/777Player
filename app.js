@@ -342,6 +342,7 @@ function checkPlayableUrl(url) {
 }
 const LEVEL_ZH = [['超清母带', 'jymaster'], ['沉浸', 'sky'], ['环绕', 'jyeffect'], ['Hi-Res', 'hires'], ['无损', 'lossless'], ['极高', 'exhigh'], ['标准', 'standard']];
 const levelFromZh = s => (LEVEL_ZH.find(([k]) => String(s || '').includes(k)) || [])[1] || state.level;
+const LEVEL_RANK = { standard: 0, exhigh: 1, lossless: 2, hires: 3, jyeffect: 4, sky: 4, jymaster: 4 };
 
 // bugpk 連續 3 首拿不到網址就先停用 30 分鐘，直接用 chksz（省下每首 1～3 秒的等待）
 const bugpkHealth = { fails: 0, until: 0 };
@@ -352,6 +353,9 @@ async function bugpkSong(song) {
   try {
     j = await bugpk({ ids: song.id, level: state.level, type: 'json' });
     checkPlayableUrl(j.url);
+    // bugpk 有時會偷偷給比設定低的音質（例如設定環繞聲卻給 128k），這種就改用 chksz
+    const got = levelFromZh(j.level);
+    if ((LEVEL_RANK[got] ?? 9) < (LEVEL_RANK[state.level] ?? 0)) throw new Error(`bugpk 只給「${j.level}」，比設定的音質低`);
     bugpkHealth.fails = 0;
   } catch (e) {
     if (++bugpkHealth.fails >= 3) {
@@ -828,6 +832,12 @@ audio.addEventListener('waiting', () => setLoading(true));
 audio.addEventListener('canplay', () => setLoading(false));
 audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); });
 let lastTick = 0;
+// App 1.0.4 起網頁在背景也維持「可見」（不然計時器和網路會被凍結），所以前景／背景改由 App 通知
+const appBg = () => document.documentElement.classList.contains('app-bg');
+window.addEventListener('app-visibility', e => {
+  if (e.detail) { syncLyrics(true); scheduleUsageRefresh(500); }
+  else dlogFlush();
+});
 audio.addEventListener('timeupdate', () => {
   // 診斷：播放中卻很久沒收到進度，多半是網頁在背景被系統暫停，或卡在緩衝
   const nowTick = Date.now();
@@ -843,7 +853,7 @@ audio.addEventListener('timeupdate', () => {
   }
   state.lastTime = t;
   if (Date.now() - lastSave > 3000) { lastSave = Date.now(); store.set('lastTime', t); }
-  syncLyrics();
+  if (!appBg()) syncLyrics();
   maybePrefetch();
 });
 audio.addEventListener('ended', () => {

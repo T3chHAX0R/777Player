@@ -162,6 +162,9 @@ class PlayerHub(private val app: App) {
         emit("state", json)
     }
 
+    /** App 畫面在前景／背景（MainActivity onStart / onStop） */
+    fun setForeground(fg: Boolean) = emit("app", JSONObject().put("fg", fg).toString())
+
     /** 寫一行到網頁的診斷紀錄（任何執行緒都可以呼叫） */
     fun log(msg: String) = emit("log", JSONObject().put("msg", msg).toString())
 
@@ -231,7 +234,9 @@ class PlayerHub(private val app: App) {
 
     /* ---------- WebView ---------- */
     @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
-    private fun createWebView(): WebView = WebView(ctx).apply {
+    private fun createWebView(): WebView = KeepAliveWebView(ctx).apply {
+        // 網頁的處理程序（renderer）維持跟 App 一樣的優先順序，背景時不要被系統降級或凍結
+        setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
         setBackgroundColor(0xFF0E1014.toInt())
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
