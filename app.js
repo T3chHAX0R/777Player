@@ -317,7 +317,8 @@ async function bugpk(params, timeout = 20000) {
 // 來源策略：auto = 先問 bugpk，超過 headStart 毫秒還沒回應（或失敗）才同時問 chksz，誰先成功用誰
 const useBugpk = () => state.source !== 'chksz';
 const canFallbackToChksz = () => state.source === 'auto' && !!state.apiKey;
-async function withFallback(label, bugFn, chkFn, headStart = 3000) {
+// headStart：bugpk 先跑多久還沒結果，就同時問 chksz（學校網路 bugpk 常常 2～3 秒才回「只有標準音質」，等太久）
+async function withFallback(label, bugFn, chkFn, headStart = 1200) {
   if (!useBugpk()) return chkFn();
   if (!canFallbackToChksz()) return bugFn();
   const bug = bugFn();
@@ -403,13 +404,24 @@ function rememberFile(song, info) {
   m[info.level] = key;
   ckeys.delete(id);
   ckeys.set(id, m);
+  cacheMemo.clear();
   while (ckeys.size > CKEY_MAX) ckeys.delete(ckeys.keys().next().value);
   clearTimeout(ckeyTimer);
   ckeyTimer = setTimeout(() => store.set('ckeys', [...ckeys]), 2000);
 }
 // 手機裡有整首、而且音質不低於 minLevel 的版本（斷網時任何音質都可以）。同音質優先，其次音質高的
+const cacheMemo = new Map();   // 預載每 0.5 秒會問一次，同一首 15 秒內直接用上次的結果
 function cachedInfo(song, minLevel) {
   if (!audio.canCache) return null;
+  const memoKey = `${song.id}|${minLevel}|${navigator.onLine}`;
+  const memo = cacheMemo.get(memoKey);
+  if (memo && Date.now() - memo.at < 15_000) return memo.info;
+  const info = findCached(song, minLevel);
+  if (cacheMemo.size > 50) cacheMemo.clear();
+  cacheMemo.set(memoKey, { at: Date.now(), info });
+  return info;
+}
+function findCached(song, minLevel) {
   const m = ckeys.get(String(song.id));
   if (!m) return null;
   const min = navigator.onLine ? (LEVEL_RANK[minLevel] ?? 0) : -1;
@@ -424,15 +436,47 @@ function cachedInfo(song, minLevel) {
 }
 
 /* ----- 網路慢時自動降低音質（像 YouTube） -----
- * 播放中卡住超過 7 秒，就用卡住期間實際下載了多少推算網速，這首從原位置換成撐得住的音質，
- * 之後的歌也先用低音質；15 分鐘沒再卡就回到設定的音質。從手機暫存播的歌不受影響。 */
+ * 1. App 一直量實際下載速度：新的歌一開始就用網路撐得住的音質，不用等卡住
+ * 2. 還是卡住（剛開始播超過 4 秒、播放中超過 7 秒）：用卡住期間下載了多少推算網速，這首從原位置換成撐得住的音質，
+ *    之後的歌也先用低音質；15 分鐘沒再卡就回到設定的音質。從手機暫存播的歌不受影響。 */
 const LEVEL_KBPS = { standard: 128, exhigh: 320, lossless: 1500, hires: 2300, sky: 1500, jyeffect: 3000, jymaster: 5000 };
 const STEP_DOWN = ['lossless', 'exhigh', 'standard'];
 const autoQ = { cap: '', until: 0 };
+const net = { kbps: 0, at: 0 };   // 最近量到的網速
 const rankOf = lv => LEVEL_RANK[lv] ?? 0;
 function playLevel() {
-  if (!state.autoQuality || !autoQ.cap || Date.now() > autoQ.until) return state.level;
-  return rankOf(autoQ.cap) < rankOf(state.level) ? autoQ.cap : state.level;
+  let lv = state.level;
+  if (!state.autoQuality) return lv;
+  if (autoQ.cap && Date.now() < autoQ.until && rankOf(autoQ.cap) < rankOf(lv)) lv = autoQ.cap;
+  // 最近 10 分鐘量到的網速撐不住設定的音質：新的歌一開始就用撐得住的
+  if (net.at && Date.now() - net.at < 10 * 60_000) {
+    const fit = levelForKbps(net.kbps);
+    if (rankOf(fit) < rankOf(lv)) lv = fit;
+  }
+  return lv;
+}
+// 量網速（只在 App：網頁的瀏覽器會自己暫停下載，量不準）。
+// 歌曲還在下載時，每秒多下載了幾秒的音樂 × 這個音質的位元率 ≈ 網速。
+// 播放器往前緩衝到約 40MB 會暫停下載，那之後就不算；從手機暫存讀的也不算。
+let netSample = null;   // { t, buf, id }
+function sampleNet() {
+  if (!audio.nativeQueue) return;
+  const info = loadedInfo, s = current();
+  const b = bufferedEnd(), d = audio.duration, t = Date.now();
+  if (!info || info.source === 'cache' || !s || !isFinite(b) || !(d > 0)) { netSample = null; return; }
+  const kbpsLv = LEVEL_KBPS[info.level] || 320;
+  const done = b >= d - 1;
+  if (netSample && netSample.id === s.id) {
+    const dt = (t - netSample.t) / 1000;
+    if (dt >= 2 || (done && dt >= 0.25)) {
+      const kbps = Math.max(0, b - netSample.buf) / dt * kbpsLv;
+      net.kbps = net.at && t - net.at < 120_000 ? net.kbps * 0.5 + kbps * 0.5 : kbps;
+      net.at = t;
+      netSample = null;
+    } else return;
+  }
+  const aheadBytes = (b - audio.currentTime) * kbpsLv * 125;
+  netSample = !done && aheadBytes < 40e6 ? { t, buf: b, id: s.id } : null;
 }
 // 網速撐得住的最高音質（留 30% 餘裕），不超過設定
 function levelForKbps(kbps) {
@@ -447,9 +491,10 @@ let loadedInfo = null;   // 目前這首用的是哪個音質、哪個來源
 let stall = null;        // 正在卡的這一次 { t0, buf0, id }
 let stallTimer = 0;
 let lastDowngrade = 0;
+let songStarted = false;   // 這首載入後是不是已經開始出聲過（還沒＝使用者正在乾等）
 function stallStart() {
   if (stall || audio.paused || !current()) return;
-  stall = { t0: Date.now(), buf0: bufferedEnd(), id: current().id };
+  stall = { t0: Date.now(), buf0: bufferedEnd(), id: current().id, initial: !songStarted };
   clearInterval(stallTimer);
   stallTimer = setInterval(stallCheck, 1000);
 }
@@ -463,7 +508,7 @@ function stallEnd() {
 function stallCheck() {
   if (!stall || audio.paused || !current() || current().id !== stall.id) { stallEnd(); return; }
   const secs = (Date.now() - stall.t0) / 1000;
-  if (secs >= 7) maybeDowngrade(secs);
+  if (secs >= (stall.initial ? 4 : 7)) maybeDowngrade(secs);
 }
 function maybeDowngrade(secs) {
   const info = loadedInfo;
@@ -477,6 +522,7 @@ function maybeDowngrade(secs) {
   const kbps = ratio * (LEVEL_KBPS[info.level] || 320);
   const fit = levelForKbps(kbps);
   const target = rankOf(fit) < rankOf(below) ? fit : below;
+  if (isFinite(b1)) { net.kbps = kbps; net.at = Date.now(); }
   autoQ.cap = target;
   autoQ.until = Date.now() + 15 * 60_000;
   lastDowngrade = Date.now();
@@ -503,14 +549,16 @@ function readyInfo(song, minValidMs = 0) {
 }
 
 // 預先解析下一首。網頁：最後 2 分鐘用免費的 bugpk。
-// App：一開始播就解析，交給原生播放器趁網路還好先把下一首下載好，播完無縫接上（背景也不用等網頁）；
-//      bugpk 拿不到時，最後 1 分鐘改用 chksz（反正下一首本來就要解析）。手機暫存有整首的就不用解析。
+// App：播了 3 秒就解析，交給原生播放器趁網路還好先把下一首下載好，播完無縫接上（背景也不用等網頁）；
+//      單曲循環也先解析好，按「下一首」時不用再等 API。
+//      bugpk 拿不到就改用 chksz（反正下一首本來就要解析）。手機暫存有整首的就不用解析。
 const prefetchTried = new Map();
 function maybePrefetch() {
-  if (state.mode === 'one' || !audio.duration) return;
+  if (!audio.duration) return;
+  const one = state.mode === 'one';
   const left = audio.duration - audio.currentTime;
   const inApp = !!audio.nativeQueue;
-  if (left > 120 && !(inApp && audio.currentTime > 10)) return;
+  if (inApp ? audio.currentTime < 3 : (one || left > 120)) return;
   const i = peekNextIndex();
   if (i < 0 || i === state.index) return;
   const song = state.queue[i];
@@ -519,10 +567,10 @@ function maybePrefetch() {
   const key = song.id + '|' + level;
   const hit = urlCache.get(key);
   const now = Date.now();
-  // 網址到下一首開始播的時候都還有效，就不用再解析
-  if (hit && hit.exp > now + (left + 60) * 1000) { syncNativeNext(); return; }
+  // 網址到下一首開始播的時候都還有效，就不用再解析（單曲循環不知道什麼時候換歌：留 5 分鐘以上）
+  if (hit && hit.exp > now + (one ? 5 * 60_000 : (left + 60) * 1000)) { syncNativeNext(); return; }
   if (hit && hit.exp > now + 60_000) syncNativeNext();   // 快過期也先交出去，讓原生端開始下載
-  if (hit && left > 120) return;                        // 最後 2 分鐘再換新網址
+  if (hit && !one && left > 120) return;                // 最後 2 分鐘再換新網址
   const t = prefetchTried.get(key) || { chkN: 0 };
   prefetchTried.set(key, t);
   if (t.busy) return;
@@ -533,7 +581,8 @@ function maybePrefetch() {
       urlCache.set(key, info);
       rememberFile(song, info);
     }
-    dlog(`預載「${song.name}」完成`);
+    prefetchTried.delete(key);   // 成功了：之後網址快過期時可以再換新的
+    dlog(`預載「${song.name}」完成（${info ? info.level : level}）`);
     syncNativeNext();
   };
   const bugOk = useBugpk() && !bugpkSongDown();
@@ -581,7 +630,8 @@ async function getSongUrl(song, force = false, level = playLevel()) {
   info.exp = urlExpiry(info.url);
   urlCache.set(key, info);
   rememberFile(song, info);
-  dlog(`解析「${song.name}」：${info.source} ${info.level} ${Date.now() - t0}ms`);
+  const slow = level !== state.level ? `（網路慢，自動用 ${level}${net.at ? `，網速約 ${Math.round(net.kbps)} kbps` : ''}）` : '';
+  dlog(`解析「${song.name}」：${info.source} ${info.level} ${Date.now() - t0}ms${slow}`);
   return info;
 }
 
@@ -698,6 +748,8 @@ async function playAt(i, { startAt = 0, fromHistory = false, auto = false, force
     audio.src = info.url;
     loadedSongId = song.id;
     loadedInfo = info;
+    songStarted = false;
+    netSample = null;
     renderLevelTag(info);
     if (startAt > 0) audio.currentTime = startAt;
     await audio.play();
@@ -818,6 +870,8 @@ function onNativeAdvance(id) {
   store.set('lastTime', 0);
   stallEnd();
   loadedInfo = nextInfo;
+  songStarted = false;
+  netSample = null;
   if (nextInfo) renderLevelTag(nextInfo);
   resetProgress();
   updateNowPlaying();
@@ -975,7 +1029,8 @@ function updateNowPlaying() {
 /* ----- audio 事件 ----- */
 audio.addEventListener('play', () => setPlayingUI(true));
 audio.addEventListener('pause', () => { setPlayingUI(false); stallEnd(); store.set('lastTime', audio.currentTime); });
-audio.addEventListener('playing', () => { setLoading(false); stallEnd(); failStreak = 0; });
+audio.addEventListener('playing', () => { setLoading(false); stallEnd(); songStarted = true; failStreak = 0; });
+audio.addEventListener('seeked', () => { netSample = null; });
 audio.addEventListener('waiting', () => { setLoading(true); stallStart(); });
 audio.addEventListener('canplay', () => setLoading(false));
 audio.addEventListener('loadedmetadata', () => { $('#durTime').textContent = fmt(audio.duration); });
@@ -1002,6 +1057,7 @@ audio.addEventListener('timeupdate', () => {
   state.lastTime = t;
   if (Date.now() - lastSave > 3000) { lastSave = Date.now(); store.set('lastTime', t); }
   if (!appBg()) syncLyrics();
+  sampleNet();
   maybePrefetch();
 });
 audio.addEventListener('ended', () => {
