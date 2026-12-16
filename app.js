@@ -1788,9 +1788,9 @@ $('#selBar').addEventListener('click', e => {
   renderSelBar();
 });
 
-/* ----- 匯出播放連結（網頁版）：用目前設定的音質解析整份清單，貼到下載工具用 ----- */
+/* ----- 匯出播放連結（網頁版）：用目前設定的音質解析整份清單，貼到下載工具用；可附帶 .lrc 歌詞 ----- */
 const exportDlg = $('#exportDlg');
-let exportJob = null; // { title, songs, results, failed, running, stop }
+let exportJob = null; // { title, songs, results, failed, lyrics, running, stop, nextAt }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const levelName = lv => ((LEVELS.find(([k]) => k === lv) || [])[1] || lv).replace(/（.*）/, '');
 const EXP_FMT_HINT = {
@@ -1798,6 +1798,8 @@ const EXP_FMT_HINT = {
   aria2: '每首附上「歌手 - 歌名」當檔名。下載方式：aria2c -i 匯出的檔案',
   m3u: '播放清單格式（含歌名），可以直接用 VLC 等播放器開。連結失效後就不能播了。',
 };
+const wantLyric = () => $('#expLyric').checked;
+const lyricCached = id => lyricMem.has(id) || localStorage.getItem('777p:lrc:' + id) != null;
 
 function viewTitle() {
   const v = state.view;
@@ -1831,12 +1833,26 @@ async function exportResolve(song) {
   urlCache.set(song.id + '|' + state.level, info); // 匯出後馬上播這些歌也不用再解析
   return info;
 }
+// chksz 每分鐘最多 20 次：這次有用到 chksz 的話，下一個請求間隔 3.3 秒，留一點給正在播的歌
+async function paced(job, fn) {
+  if (job.nextAt > Date.now()) await sleep(job.nextAt - Date.now());
+  const t0 = Date.now(), q0 = quotaUsed();
+  try { return await fn(); } finally { job.nextAt = t0 + (quotaUsed() !== q0 ? 3300 : 0); }
+}
+// 歌詞：本機有就直接用；沒有的先問免費的 bugpk，拿不到才用 chksz（跟播放時開歌詞同一套）
+async function exportLyric(job, song) {
+  if (job.lyrics.has(song.id)) return;
+  try {
+    const lines = lyricCached(song.id) ? await getLyric(song.id) : await paced(job, () => getLyric(song.id));
+    job.lyrics.set(song.id, lines);
+  } catch (e) {
+    job.lyrics.set(song.id, { err: e.message });
+  }
+}
 
-function openExport(songs, title) {
-  if (exportJob?.running) exportJob.stop = true;
-  const seen = new Set();
-  songs = songs.filter(s => s && !seen.has(s.id) && seen.add(s.id));
-  exportJob = { title, songs, results: [], failed: [] };
+function renderExportInfo() {
+  const job = exportJob;
+  const songs = job.songs;
   const need = songs.filter(s => !freshUrl(s)).length;
   const qi = quotaInfo();
   const left = Math.max(0, qi.limit - qi.used);
@@ -1846,10 +1862,34 @@ function openExport(songs, title) {
   else if (useBugpk() && state.level === 'standard') cost = `音質是標準：先用免費的 bugpk，拿不到的才用 chksz 額度（最多 ${need} 次）。`;
   else cost = `要解析 ${need} 首，約用 ${need} 次 chksz 額度（今天剩${qi.official ? '' : '約'} ${left} 次）。每分鐘最多解析約 18 首，大約要 ${Math.max(1, Math.ceil(need / 18))} 分鐘。`;
   const short = state.source !== 'bugpk' && !(useBugpk() && state.level === 'standard') && need > left;
-  $('#expInfo').innerHTML = `「${esc(title)}」${songs.length} 首　·　音質：<b>${esc(levelName(state.level))}</b><br>${esc(cost)}` +
+  let lrc = '';
+  if (wantLyric()) {
+    const lrcNeed = songs.filter(s => !lyricCached(s.id)).length;
+    lrc = lrcNeed ? `歌詞：${songs.length - lrcNeed} 首已存在本機，另外 ${lrcNeed} 首先用免費的 bugpk 抓，拿不到才用額度。`
+      : '歌詞：全部都已存在本機，不耗額度。';
+  }
+  $('#expInfo').innerHTML = `「${esc(job.title)}」${songs.length} 首　·　音質：<b>${esc(levelName(state.level))}</b><br>${esc(cost)}` +
+    (lrc ? `<br>${esc(lrc)}` : '') +
     (short ? '<br><b class="warn-text">⚠ 今天的額度不夠，建議用「選取」只匯出一部分。</b>' : '');
+}
+function renderLyricOpts() {
+  const on = wantLyric();
+  $('#expLyricTrRow').hidden = !on;
+  $('#expLyricHint').hidden = !on;
+  $('#expSave').textContent = on ? '下載 ZIP（含歌詞）' : '下載成檔案';
+}
+
+function openExport(songs, title) {
+  if (exportJob?.running) exportJob.stop = true;
+  const seen = new Set();
+  songs = songs.filter(s => s && !seen.has(s.id) && seen.add(s.id));
+  exportJob = { title, songs, results: [], failed: [], lyrics: new Map(), nextAt: 0 };
   $('#expFormat').value = store.get('expFmt', 'txt');
   $('#expFmtHint').textContent = EXP_FMT_HINT[$('#expFormat').value];
+  $('#expLyric').checked = store.get('expLrc', true);
+  $('#expLyricTr').checked = store.get('expLrcTr', true);
+  renderLyricOpts();
+  renderExportInfo();
   $('#expProgress').hidden = true;
   $('#expResult').hidden = true;
   $('#expStart').hidden = false;
@@ -1857,80 +1897,186 @@ function openExport(songs, title) {
   $('#expStart').textContent = '開始解析';
   $('#expStart').className = 'btn primary';
   $('#expSave').className = 'btn ghost';
+  $('#expSave').disabled = false;
   for (const id of ['#expStop', '#expCopy', '#expSave']) $(id).hidden = true;
   exportDlg.showModal();
+}
+
+function exportStatus(job, i, n, text) {
+  $('#expBar').style.width = (n ? i / n * 100 : 100).toFixed(1) + '%';
+  $('#expStatus').textContent = `${i} / ${n}　${text}`;
 }
 
 async function runExport() {
   const job = exportJob;
   if (!job || job.running) return;
-  Object.assign(job, { running: true, stop: false, results: [], failed: [] });
+  Object.assign(job, { running: true, stop: false, abort: '', results: [], failed: [] });
   $('#expStart').hidden = true;
   $('#expStop').hidden = false;
   $('#expProgress').hidden = false;
   $('#expResult').hidden = true;
-  const status = (i, text) => {
-    $('#expBar').style.width = (i / job.songs.length * 100).toFixed(1) + '%';
-    $('#expStatus').textContent = `${i} / ${job.songs.length}　${text}`;
-  };
-  let nextAt = 0, streak = 0, lastErr = '';
-  for (let i = 0; i < job.songs.length && !job.stop; i++) {
+  const n = job.songs.length;
+  let streak = 0, lastErr = '';
+  for (let i = 0; i < n && !job.stop; i++) {
     const song = job.songs[i];
     let info = freshUrl(song);
     if (!info) {
-      status(i, song.name);
-      // chksz 每分鐘最多 20 次：用到 chksz 的話下一首間隔 3.3 秒，留一點給正在播的歌
-      if (nextAt > Date.now()) await sleep(nextAt - Date.now());
+      exportStatus(job, i, n, song.name);
       for (let tries = 0; !job.stop; tries++) {
-        const t0 = Date.now(), q0 = quotaUsed();
         try {
-          info = await exportResolve(song);
+          info = await paced(job, () => exportResolve(song));
           streak = 0;
         } catch (e) {
           if (tries < 2 && /429|频繁|頻繁|too many|rate/i.test(e.message)) {
-            status(i, '請求太頻繁，等 30 秒再繼續…');
+            exportStatus(job, i, n, '請求太頻繁，等 30 秒再繼續…');
             await sleep(30_000);
             continue;
           }
           job.failed.push({ song, msg: e.message });
           lastErr = e.message;
           streak++;
-        } finally {
-          nextAt = t0 + (quotaUsed() !== q0 ? 3300 : 0);
         }
         break;
       }
       // 連續失敗多半是額度用完或網路斷了，不要整份清單一首一首空轉
       if (streak >= 5) { job.abort = `連續 ${streak} 首失敗，先停下來：${lastErr}`; break; }
     }
-    if (info) job.results.push({ song, url: info.url, exp: info.exp });
+    if (!info) continue;
+    job.results.push({ song, url: info.url, exp: info.exp });
+    if (wantLyric() && !job.stop) {
+      if (!lyricCached(song.id)) exportStatus(job, i, n, `${song.name}（歌詞）`);
+      await exportLyric(job, song);
+    }
   }
   job.running = false;
   if (exportJob !== job || !exportDlg.open) return;
-  const done = job.results.length + job.failed.length;
-  status(done, job.stop || job.abort ? '已停止' : '完成');
+  exportStatus(job, job.results.length + job.failed.length, n, job.stop || job.abort ? '已停止' : '完成');
   showExportResult();
 }
 
-function exportFileName(song, url, used) {
-  const ext = (/\.(\w{2,5})$/.exec(new URL(url).pathname) || [])[1] || 'mp3';
-  const base = `${song.artist ? song.artist + ' - ' : ''}${song.name}`
-    .replace(/\s*\/\s*/g, '、').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || String(song.id);
-  const n = (used.get(base) || 0) + 1;
-  used.set(base, n);
-  return `${n > 1 ? `${base} (${n})` : base}.${ext}`;
+// 檔名「歌手 - 歌名」，同名的加 (2)、(3)；aria2 的歌曲檔和 .lrc 用同一套，播放器才對得上
+function exportNames(results) {
+  const used = new Map();
+  return results.map(({ song }) => {
+    const base = `${song.artist ? song.artist + ' - ' : ''}${song.name}`
+      .replace(/\s*\/\s*/g, '、').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || String(song.id);
+    const k = (used.get(base) || 0) + 1;
+    used.set(base, k);
+    return k > 1 ? `${base} (${k})` : base;
+  });
 }
+const urlExt = url => (/\.(\w{2,5})$/.exec(new URL(url).pathname) || [])[1] || 'mp3';
 function exportText(fmt) {
   const r = exportJob.results;
   if (fmt === 'aria2') {
-    const used = new Map();
-    return r.map(x => `${x.url}\n  out=${exportFileName(x.song, x.url, used)}`).join('\n') + '\n';
+    const names = exportNames(r);
+    return r.map((x, i) => `${x.url}\n  out=${names[i]}.${urlExt(x.url)}`).join('\n') + '\n';
   }
   if (fmt === 'm3u') {
     return '#EXTM3U\n' + r.map(x => `#EXTINF:${x.song.duration ? Math.round(x.song.duration / 1000) : -1},` +
       `${x.song.artist ? x.song.artist + ' - ' : ''}${x.song.name}\n${x.url}`).join('\n') + '\n';
   }
   return r.map(x => x.url).join('\n') + '\n';
+}
+
+// 標準 LRC：[分:秒.百分秒]歌詞；翻譯用同一個時間再寫一行（多數播放器會上下兩行一起顯示）
+function lrcText(song, lines, withTr) {
+  const tag = t => {
+    const cs = Math.max(0, Math.round(t * 100));
+    return `[${String(Math.floor(cs / 6000)).padStart(2, '0')}:${String(Math.floor(cs / 100) % 60).padStart(2, '0')}.${String(cs % 100).padStart(2, '0')}]`;
+  };
+  const out = [`[ti:${song.name}]`, `[ar:${song.artist || ''}]`];
+  if (song.album) out.push(`[al:${song.album}]`);
+  for (const l of lines) {
+    out.push(tag(l.t) + l.text);
+    if (withTr && l.tr) out.push(tag(l.t) + l.tr);
+  }
+  return '\ufeff' + out.join('\r\n') + '\r\n'; // 加 BOM：Windows 上的播放器才不會把中文讀成亂碼
+}
+
+// 最簡單的 ZIP（不壓縮，檔名 UTF-8），不用另外載入函式庫
+let crcTable = null;
+function crc32(buf) {
+  if (!crcTable) {
+    crcTable = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1;
+      crcTable[n] = c >>> 0;
+    }
+  }
+  let c = ~0;
+  for (let i = 0; i < buf.length; i++) c = crcTable[(c ^ buf[i]) & 255] ^ (c >>> 8);
+  return ~c >>> 0;
+}
+function makeZip(files) {
+  const enc = new TextEncoder();
+  const d = new Date();
+  const time = (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1);
+  const date = ((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate();
+  const parts = [], central = [];
+  let offset = 0;
+  for (const f of files) {
+    const name = enc.encode(f.name);
+    const data = typeof f.data === 'string' ? enc.encode(f.data) : f.data;
+    const crc = crc32(data);
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true);
+    lh.setUint16(4, 20, true);
+    lh.setUint16(6, 0x0800, true); // 檔名是 UTF-8
+    lh.setUint16(10, time, true);
+    lh.setUint16(12, date, true);
+    lh.setUint32(14, crc, true);
+    lh.setUint32(18, data.length, true);
+    lh.setUint32(22, data.length, true);
+    lh.setUint16(26, name.length, true);
+    parts.push(lh, name, data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true);
+    ch.setUint16(4, 20, true);
+    ch.setUint16(6, 20, true);
+    ch.setUint16(8, 0x0800, true);
+    ch.setUint16(12, time, true);
+    ch.setUint16(14, date, true);
+    ch.setUint32(16, crc, true);
+    ch.setUint32(20, data.length, true);
+    ch.setUint32(24, data.length, true);
+    ch.setUint16(28, name.length, true);
+    ch.setUint32(42, offset, true);
+    central.push(ch, name);
+    offset += 30 + name.length + data.length;
+  }
+  const cdSize = central.reduce((a, p) => a + p.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true);
+  end.setUint16(8, files.length, true);
+  end.setUint16(10, files.length, true);
+  end.setUint32(12, cdSize, true);
+  end.setUint32(16, offset, true);
+  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+}
+function saveBlob(blob, name) {
+  const url = URL.createObjectURL(blob);
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function lyricSummary(job) {
+  if (!job.lyrics.size) return '';
+  let ok = 0, pure = 0;
+  const bad = [];
+  for (const r of job.results) {
+    const l = job.lyrics.get(r.song.id);
+    if (!l) continue;
+    if (l.err) bad.push(r.song.name);
+    else if (l.length) ok++;
+    else pure++;
+  }
+  return `歌詞：${ok} 首有歌詞` + (pure ? `、${pure} 首是純音樂` : '') +
+    (bad.length ? `、${bad.length} 首抓不到（${bad.slice(0, 5).join('、')}${bad.length > 5 ? ' 等' : ''}）` : '') + '。';
 }
 
 function showExportResult() {
@@ -1956,8 +2102,9 @@ function showExportResult() {
     ? `${job.failed.length} 首拿不到：` + job.failed.slice(0, 8).map(f => `${f.song.name}（${f.msg}）`).join('、') +
       (job.failed.length > 8 ? ` 等 ${job.failed.length} 首` : '')
     : '';
-  $('#expFailed').hidden = !(stopped || failed);
-  $('#expFailed').textContent = [stopped, failed].filter(Boolean).join('\n');
+  const lines = [stopped, failed, lyricSummary(job)].filter(Boolean);
+  $('#expFailed').hidden = !lines.length;
+  $('#expFailed').textContent = lines.join('\n');
 }
 
 $('#expStart').addEventListener('click', () => {
@@ -1971,26 +2118,64 @@ $('#expStop').addEventListener('click', () => {
   $('#expStatus').textContent = '停止中…';
   // 等手上那一首解析完，runExport 會自己顯示結果
 });
-exportDlg.addEventListener('close', () => { if (exportJob?.running) exportJob.stop = true; });
+exportDlg.addEventListener('close', () => {
+  if (exportJob?.running) exportJob.stop = true;
+  if (exportJob?.lrcBusy) exportJob.lrcStop = true;
+});
 $('#expFormat').addEventListener('change', () => {
   const fmt = $('#expFormat').value;
   store.set('expFmt', fmt);
   $('#expFmtHint').textContent = EXP_FMT_HINT[fmt];
   if (exportJob && !exportJob.running && exportJob.results.length) $('#expOut').value = exportText(fmt);
 });
+$('#expLyric').addEventListener('change', () => {
+  store.set('expLrc', wantLyric());
+  renderLyricOpts();
+  if (exportJob && !exportJob.results.length) renderExportInfo();
+});
+$('#expLyricTr').addEventListener('change', () => store.set('expLrcTr', $('#expLyricTr').checked));
 $('#expCopy').addEventListener('click', async () => {
   if (await copyText($('#expOut').value, $('#expOut'))) toast(`已複製 ${exportJob.results.length} 個連結`);
 });
-$('#expSave').addEventListener('click', () => {
+$('#expSave').addEventListener('click', async () => {
+  const job = exportJob;
+  if (!job || job.running || job.lrcBusy) return;
   const fmt = $('#expFormat').value;
-  const name = `${exportJob.title}_${levelName(state.level)}`.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') +
-    ({ txt: '.txt', aria2: '.aria2.txt', m3u: '.m3u8' })[fmt];
-  const url = URL.createObjectURL(new Blob([$('#expOut').value], { type: 'text/plain;charset=utf-8' }));
-  const a = Object.assign(document.createElement('a'), { href: url, download: name });
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  const base = `${job.title}_${levelName(state.level)}`.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_');
+  const listName = base + ({ txt: '.txt', aria2: '.aria2.txt', m3u: '.m3u8' })[fmt];
+  if (!wantLyric()) {
+    saveBlob(new Blob([$('#expOut').value], { type: 'text/plain;charset=utf-8' }), listName);
+    return;
+  }
+  // 解析時沒勾歌詞（或中途才勾）的，下載前補抓
+  const missing = job.results.filter(r => !job.lyrics.has(r.song.id));
+  if (missing.length) {
+    job.lrcBusy = true;
+    job.lrcStop = false;
+    $('#expSave').disabled = true;
+    $('#expProgress').hidden = false;
+    for (let i = 0; i < missing.length && !job.lrcStop; i++) {
+      exportStatus(job, i, missing.length, `抓歌詞：${missing[i].song.name}`);
+      await exportLyric(job, missing[i].song);
+    }
+    job.lrcBusy = false;
+    $('#expSave').disabled = false;
+    if (job.lrcStop || exportJob !== job || !exportDlg.open) return;
+    showExportResult();
+    // 等了一段時間才下載，瀏覽器會當成「網頁自己要下載」而擋下或跳出詢問，所以請使用者再按一次
+    exportStatus(job, missing.length, missing.length, '歌詞抓好了，再按一次「下載 ZIP」');
+    toast('歌詞抓好了，再按一次「下載 ZIP」');
+    return;
+  }
+  const withTr = $('#expLyricTr').checked;
+  const names = exportNames(job.results);
+  const files = [{ name: listName, data: $('#expOut').value }];
+  job.results.forEach((r, i) => {
+    const l = job.lyrics.get(r.song.id);
+    if (Array.isArray(l) && l.length) files.push({ name: names[i] + '.lrc', data: lrcText(r.song, l, withTr) });
+  });
+  saveBlob(makeZip(files), base + '.zip');
+  toast(`已下載：連結清單＋${files.length - 1} 首歌詞`);
 });
 
 /* ----- 產生家人設定連結 ----- */

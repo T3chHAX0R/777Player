@@ -426,6 +426,10 @@ body.is-playing .np-cover { transform: scale(1); }
 
 /* 匯出播放連結 */
 .dlg .btn[hidden] { display: none; }
+.check-row { display: flex; align-items: center; gap: 8px; color: var(--sub); font-size: 13px; margin: 4px 0 8px; cursor: pointer; }
+.check-row[hidden] { display: none; }
+.check-row.sub { margin-left: 24px; }
+.check-row input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); cursor: pointer; }
 .exp-progress { margin: 6px 0 4px; }
 .exp-bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
 .exp-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }

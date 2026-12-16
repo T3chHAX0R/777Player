@@ -217,6 +217,9 @@
         </select>
       </label>
       <p class="hint" id="expFmtHint"></p>
+      <label class="check-row"><input type="checkbox" id="expLyric"> 同時匯出歌詞（.lrc，帶時間軸）</label>
+      <label class="check-row sub" id="expLyricTrRow"><input type="checkbox" id="expLyricTr"> 外文歌附上中文翻譯</label>
+      <p class="hint" id="expLyricHint">下載會變成一個 ZIP：連結清單＋每首歌一個 .lrc。.lrc 的檔名跟 aria2 格式的歌曲檔名一樣，解壓縮後在同一個資料夾下載，播放器就會自動讀到歌詞。</p>
       <div class="exp-progress" id="expProgress" hidden>
         <div class="exp-bar"><i id="expBar"></i></div>
         <div class="exp-status" id="expStatus"></div>
