@@ -49,6 +49,7 @@ const ICONS = {
   checks: '<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M8 12l3 3 5-6"/>',
   edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
   save: '<path d="M5 3h11l5 5v13H3V3z"/><path d="M7 3v6h8M7 21v-7h10v7"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7.1-7.1l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7.1 7.1l1.7-1.7"/>',
   list: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" stroke-width="3"/>',
   volume: '<path class="f" d="M11 5L6 9H2.5v6H6l5 4z"/><path d="M15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9.5 9.5 0 0 1 0 13"/>',
   mute: '<path class="f" d="M11 5L6 9H2.5v6H6l5 4z"/><path d="M22 9l-6 6M16 9l6 6"/>',
@@ -519,6 +520,7 @@ const cloneSong = s => ({ id: s.id, name: s.name, artist: s.artist, album: s.alb
  * ========================================================= */
 // 在 Android App 裡改用原生播放器（native.js），一般瀏覽器用 <audio>
 const audio = window.NativeAudio || $('#audio');
+const IN_APP = !!window.NativeAudio;
 let playToken = 0;
 let failStreak = 0;
 let errRetry = { id: null, n: 0 };   // 播放出錯時重新解析網址的次數（每首最多 3 次）
@@ -1283,6 +1285,8 @@ function renderSelBar() {
   $('#selAdd').disabled = !n;
   $('#selRemove').hidden = viewCtx !== 'own';
   $('#selRemove').disabled = !n;
+  $('#selExport').hidden = IN_APP;
+  $('#selExport').disabled = !n;
 }
 
 /* =========================================================
@@ -1348,6 +1352,8 @@ function head({ kicker, title, sub, cover, actions = '' }) {
 }
 const playAllBtn = `<button class="btn primary" data-act="playall">${ic('play')}播放全部</button>`;
 const selectBtn = `<button class="btn ghost" data-act="select">${ic('checks')}選取</button>`;
+// 匯出播放連結只放在網頁版（App 裡沒辦法下載檔案，手機也不適合拿來下載）
+const exportBtn = IN_APP ? '' : `<button class="btn ghost" data-act="export" title="用目前的音質解析整份清單的播放連結，可以貼到下載工具">${ic('link')}匯出連結</button>`;
 
 function renderView() {
   const v = state.view;
@@ -1375,7 +1381,7 @@ function renderView() {
     const f = state.favorites;
     main.innerHTML = head({
       kicker: '收藏', title: '我的最愛', sub: `${f.length} 首歌曲`,
-      actions: reorderOn() ? reorderActions() : f.length ? playAllBtn + selectBtn + reorderBtn(f.length) : '',
+      actions: reorderOn() ? reorderActions() : f.length ? playAllBtn + selectBtn + reorderBtn(f.length) + exportBtn : '',
     }) + (f.length ? songRows(f, 'favorites') : '<div class="empty">還沒有收藏的歌曲<br>點歌曲旁的愛心即可加入</div>');
     return;
   }
@@ -1386,7 +1392,7 @@ function renderView() {
       kicker: '播放佇列', title: '接下來播放',
       sub: `${q.length} 首歌曲　·　${MODES[state.mode]}`,
       actions: reorderOn() ? reorderActions() : q.length
-        ? `<button class="btn ghost" data-act="save-queue">${ic('save')}存成歌單</button>` + selectBtn + reorderBtn(q.length) +
+        ? `<button class="btn ghost" data-act="save-queue">${ic('save')}存成歌單</button>` + selectBtn + reorderBtn(q.length) + exportBtn +
           `<button class="btn ghost" data-act="clear-queue">${ic('trash')}清空佇列</button>`
         : '',
     }) + (q.length ? songRows(q, 'queue') : '<div class="empty">佇列是空的</div>');
@@ -1401,7 +1407,7 @@ function renderView() {
       main.innerHTML = head({
         kicker: '我的歌單', title: pl.name, cover: plCover(pl),
         sub: `${pl.tracks.length} 首${total ? '　·　' + fmtTotal(total) : ''}`,
-        actions: reorderOn() ? reorderActions() : (pl.tracks.length ? playAllBtn + selectBtn + reorderBtn(pl.tracks.length) : '') +
+        actions: reorderOn() ? reorderActions() : (pl.tracks.length ? playAllBtn + selectBtn + reorderBtn(pl.tracks.length) + exportBtn : '') +
           `<button class="btn ghost" data-act="rename-pl">${ic('edit')}重新命名</button>` +
           `<button class="btn ghost" data-act="delete-pl">${ic('trash')}刪除</button>`,
       }) + (pl.tracks.length ? songRows(pl.tracks, 'own')
@@ -1412,7 +1418,7 @@ function renderView() {
     main.innerHTML = head({
       kicker: '歌單', title: pl.name, cover: pl.cover,
       sub: `${esc(pl.creator)}${pl.creator ? '　·　' : ''}${pl.tracks.length} 首${partial}`,
-      actions: (pl.tracks.length ? playAllBtn + selectBtn : '') +
+      actions: (pl.tracks.length ? playAllBtn + selectBtn + exportBtn : '') +
         `<button class="btn ghost" data-act="refresh-pl" title="重新抓取歌單（消耗 1 次額度）">${ic('refresh')}重新整理</button>` +
         `<button class="btn ghost" data-act="delete-pl">${ic('trash')}移除</button>`,
     }) + (pl.tracks.length ? songRows(pl.tracks, 'playlist') : '<div class="empty">這個歌單沒有歌曲</div>');
@@ -1475,6 +1481,7 @@ main.addEventListener('click', async e => {
       case 'totop': moveItem(i, 0); break;
       case 'new-pl': openNewPl(); break;
       case 'save-queue': openNewPl({ songs: state.queue }); break;
+      case 'export': openExport(viewSongs, viewTitle()); break;
       case 'rename-pl': openNewPl({ rename: state.view.slice(3) }); break;
       case 'playall': playList(viewSongs, 0); break;
       case 'more': doSearch(state.search.keyword, true); break;
@@ -1763,6 +1770,9 @@ $('#selBar').addEventListener('click', e => {
     case 'add':
       openPlPicker([...sel.set].sort((a, b) => a - b).map(i => viewSongs[i]));
       break;
+    case 'export':
+      if (sel.set.size) openExport([...sel.set].sort((a, b) => a - b).map(i => viewSongs[i]), `${viewTitle()}（選取 ${sel.set.size} 首）`);
+      break;
     case 'remove': {
       const pl = findPl(state.view.slice(3));
       if (!pl || !isOwn(pl) || !sel.set.size) break;
@@ -1776,6 +1786,211 @@ $('#selBar').addEventListener('click', e => {
       return;
   }
   renderSelBar();
+});
+
+/* ----- 匯出播放連結（網頁版）：用目前設定的音質解析整份清單，貼到下載工具用 ----- */
+const exportDlg = $('#exportDlg');
+let exportJob = null; // { title, songs, results, failed, running, stop }
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const levelName = lv => ((LEVELS.find(([k]) => k === lv) || [])[1] || lv).replace(/（.*）/, '');
+const EXP_FMT_HINT = {
+  txt: '每行一個連結，可以貼到 IDM、Free Download Manager、JDownloader 等下載工具。檔名會是網易雲原本的一串亂碼。',
+  aria2: '每首附上「歌手 - 歌名」當檔名。下載方式：aria2c -i 匯出的檔案',
+  m3u: '播放清單格式（含歌名），可以直接用 VLC 等播放器開。連結失效後就不能播了。',
+};
+
+function viewTitle() {
+  const v = state.view;
+  if (v === 'favorites') return '我的最愛';
+  if (v === 'queue') return '播放佇列';
+  if (v === 'search') return `搜尋「${state.search.keyword}」`;
+  if (v.startsWith('pl:')) return findPl(v.slice(3))?.name || '歌單';
+  return '777Player';
+}
+// 剛解析過、還有 10 分鐘以上效期的連結直接用，不耗額度
+function freshUrl(song) {
+  const h = urlCache.get(song.id + '|' + state.level);
+  return h && h.exp > Date.now() + 10 * 60_000 ? h : null;
+}
+// 跟播放用同一套來源規則，但不寫進診斷紀錄（不然一次匯出幾百首會把播放紀錄洗掉）
+async function exportResolve(song) {
+  const chkOk = !!state.apiKey && state.source !== 'bugpk';
+  let info;
+  if (useBugpk() && !bugpkSongDown()) {
+    try { info = await bugpkSong(song); } catch (e) { if (!chkOk) throw e; }
+  }
+  if (!info) {
+    if (!chkOk) throw new Error(state.source === 'bugpk' ? 'bugpk 暫停使用中' : '沒有 chksz API Key');
+    const d = await api('163_music', { id: song.id, level: state.level });
+    if (!d || !d.url) throw new Error('拿不到（可能無版權）');
+    checkPlayableUrl(d.url);
+    info = { url: d.url, level: d.level || state.level, source: 'chksz' };
+  }
+  info.url = String(info.url).replace(/^http:\/\//, 'https://');
+  info.exp = urlExpiry(info.url);
+  urlCache.set(song.id + '|' + state.level, info); // 匯出後馬上播這些歌也不用再解析
+  return info;
+}
+
+function openExport(songs, title) {
+  if (exportJob?.running) exportJob.stop = true;
+  const seen = new Set();
+  songs = songs.filter(s => s && !seen.has(s.id) && seen.add(s.id));
+  exportJob = { title, songs, results: [], failed: [] };
+  const need = songs.filter(s => !freshUrl(s)).length;
+  const qi = quotaInfo();
+  const left = Math.max(0, qi.limit - qi.used);
+  let cost;
+  if (!need) cost = '全部都有剛解析過的連結，不耗額度。';
+  else if (state.source === 'bugpk') cost = '只用免費的 bugpk（設定裡選的），但 bugpk 只拿得到標準音質，比這高的會失敗。';
+  else if (useBugpk() && state.level === 'standard') cost = `音質是標準：先用免費的 bugpk，拿不到的才用 chksz 額度（最多 ${need} 次）。`;
+  else cost = `要解析 ${need} 首，約用 ${need} 次 chksz 額度（今天剩${qi.official ? '' : '約'} ${left} 次）。每分鐘最多解析約 18 首，大約要 ${Math.max(1, Math.ceil(need / 18))} 分鐘。`;
+  const short = state.source !== 'bugpk' && !(useBugpk() && state.level === 'standard') && need > left;
+  $('#expInfo').innerHTML = `「${esc(title)}」${songs.length} 首　·　音質：<b>${esc(levelName(state.level))}</b><br>${esc(cost)}` +
+    (short ? '<br><b class="warn-text">⚠ 今天的額度不夠，建議用「選取」只匯出一部分。</b>' : '');
+  $('#expFormat').value = store.get('expFmt', 'txt');
+  $('#expFmtHint').textContent = EXP_FMT_HINT[$('#expFormat').value];
+  $('#expProgress').hidden = true;
+  $('#expResult').hidden = true;
+  $('#expStart').hidden = false;
+  $('#expStart').disabled = !songs.length;
+  $('#expStart').textContent = '開始解析';
+  $('#expStart').className = 'btn primary';
+  $('#expSave').className = 'btn ghost';
+  for (const id of ['#expStop', '#expCopy', '#expSave']) $(id).hidden = true;
+  exportDlg.showModal();
+}
+
+async function runExport() {
+  const job = exportJob;
+  if (!job || job.running) return;
+  Object.assign(job, { running: true, stop: false, results: [], failed: [] });
+  $('#expStart').hidden = true;
+  $('#expStop').hidden = false;
+  $('#expProgress').hidden = false;
+  $('#expResult').hidden = true;
+  const status = (i, text) => {
+    $('#expBar').style.width = (i / job.songs.length * 100).toFixed(1) + '%';
+    $('#expStatus').textContent = `${i} / ${job.songs.length}　${text}`;
+  };
+  let nextAt = 0, streak = 0, lastErr = '';
+  for (let i = 0; i < job.songs.length && !job.stop; i++) {
+    const song = job.songs[i];
+    let info = freshUrl(song);
+    if (!info) {
+      status(i, song.name);
+      // chksz 每分鐘最多 20 次：用到 chksz 的話下一首間隔 3.3 秒，留一點給正在播的歌
+      if (nextAt > Date.now()) await sleep(nextAt - Date.now());
+      for (let tries = 0; !job.stop; tries++) {
+        const t0 = Date.now(), q0 = quotaUsed();
+        try {
+          info = await exportResolve(song);
+          streak = 0;
+        } catch (e) {
+          if (tries < 2 && /429|频繁|頻繁|too many|rate/i.test(e.message)) {
+            status(i, '請求太頻繁，等 30 秒再繼續…');
+            await sleep(30_000);
+            continue;
+          }
+          job.failed.push({ song, msg: e.message });
+          lastErr = e.message;
+          streak++;
+        } finally {
+          nextAt = t0 + (quotaUsed() !== q0 ? 3300 : 0);
+        }
+        break;
+      }
+      // 連續失敗多半是額度用完或網路斷了，不要整份清單一首一首空轉
+      if (streak >= 5) { job.abort = `連續 ${streak} 首失敗，先停下來：${lastErr}`; break; }
+    }
+    if (info) job.results.push({ song, url: info.url, exp: info.exp });
+  }
+  job.running = false;
+  if (exportJob !== job || !exportDlg.open) return;
+  const done = job.results.length + job.failed.length;
+  status(done, job.stop || job.abort ? '已停止' : '完成');
+  showExportResult();
+}
+
+function exportFileName(song, url, used) {
+  const ext = (/\.(\w{2,5})$/.exec(new URL(url).pathname) || [])[1] || 'mp3';
+  const base = `${song.artist ? song.artist + ' - ' : ''}${song.name}`
+    .replace(/\s*\/\s*/g, '、').replace(/[\\/:*?"<>|\x00-\x1f]/g, '_').trim().slice(0, 150) || String(song.id);
+  const n = (used.get(base) || 0) + 1;
+  used.set(base, n);
+  return `${n > 1 ? `${base} (${n})` : base}.${ext}`;
+}
+function exportText(fmt) {
+  const r = exportJob.results;
+  if (fmt === 'aria2') {
+    const used = new Map();
+    return r.map(x => `${x.url}\n  out=${exportFileName(x.song, x.url, used)}`).join('\n') + '\n';
+  }
+  if (fmt === 'm3u') {
+    return '#EXTM3U\n' + r.map(x => `#EXTINF:${x.song.duration ? Math.round(x.song.duration / 1000) : -1},` +
+      `${x.song.artist ? x.song.artist + ' - ' : ''}${x.song.name}\n${x.url}`).join('\n') + '\n';
+  }
+  return r.map(x => x.url).join('\n') + '\n';
+}
+
+function showExportResult() {
+  const job = exportJob;
+  $('#expStop').hidden = true;
+  $('#expStart').hidden = false;
+  $('#expStart').textContent = '重新解析';
+  const ok = job.results.length;
+  $('#expStart').className = ok ? 'btn ghost' : 'btn primary';
+  $('#expSave').className = 'btn primary';
+  $('#expCopy').hidden = $('#expSave').hidden = !ok;
+  $('#expResult').hidden = false;
+  $('#expOut').hidden = !ok;
+  $('#expOut').value = ok ? exportText($('#expFormat').value) : '';
+  const first = ok ? Math.min(...job.results.map(x => x.exp)) : 0;
+  const mins = Math.max(0, Math.round((first - Date.now()) / 60000));
+  const at = new Date(first).toLocaleTimeString('zh-TW', { hour: '2-digit', minute: '2-digit', hour12: false });
+  $('#expWarn').textContent = ok
+    ? `⚠ 連結是臨時的：最早在 ${at} 失效（約 ${mins} 分鐘後），請馬上丟進下載工具。失效後要重新解析（會再用一次額度）。`
+    : '';
+  const stopped = job.abort || (job.stop ? `已停止，只解析了前 ${ok + job.failed.length} 首。` : '');
+  const failed = job.failed.length
+    ? `${job.failed.length} 首拿不到：` + job.failed.slice(0, 8).map(f => `${f.song.name}（${f.msg}）`).join('、') +
+      (job.failed.length > 8 ? ` 等 ${job.failed.length} 首` : '')
+    : '';
+  $('#expFailed').hidden = !(stopped || failed);
+  $('#expFailed').textContent = [stopped, failed].filter(Boolean).join('\n');
+}
+
+$('#expStart').addEventListener('click', () => {
+  if (!exportJob || exportJob.running) return;
+  runExport();
+});
+$('#expStop').addEventListener('click', () => {
+  if (!exportJob?.running) return;
+  exportJob.stop = true;
+  $('#expStop').hidden = true;
+  $('#expStatus').textContent = '停止中…';
+  // 等手上那一首解析完，runExport 會自己顯示結果
+});
+exportDlg.addEventListener('close', () => { if (exportJob?.running) exportJob.stop = true; });
+$('#expFormat').addEventListener('change', () => {
+  const fmt = $('#expFormat').value;
+  store.set('expFmt', fmt);
+  $('#expFmtHint').textContent = EXP_FMT_HINT[fmt];
+  if (exportJob && !exportJob.running && exportJob.results.length) $('#expOut').value = exportText(fmt);
+});
+$('#expCopy').addEventListener('click', async () => {
+  if (await copyText($('#expOut').value, $('#expOut'))) toast(`已複製 ${exportJob.results.length} 個連結`);
+});
+$('#expSave').addEventListener('click', () => {
+  const fmt = $('#expFormat').value;
+  const name = `${exportJob.title}_${levelName(state.level)}`.replace(/[\\/:*?"<>|\x00-\x1f]/g, '_') +
+    ({ txt: '.txt', aria2: '.aria2.txt', m3u: '.m3u8' })[fmt];
+  const url = URL.createObjectURL(new Blob([$('#expOut').value], { type: 'text/plain;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
 });
 
 /* ----- 產生家人設定連結 ----- */

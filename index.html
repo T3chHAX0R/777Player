@@ -65,6 +65,7 @@
     <button type="button" class="btn ghost" data-sel="all" id="selAll">全選</button>
     <button type="button" class="btn primary" data-sel="add" id="selAdd">加入歌單</button>
     <button type="button" class="btn ghost" data-sel="remove" id="selRemove">從歌單移除</button>
+    <button type="button" class="btn ghost" data-sel="export" id="selExport">匯出連結</button>
     <button type="button" class="btn ghost" data-sel="done">完成</button>
   </div>
 
@@ -199,6 +200,39 @@
         <span class="hint" style="margin:0">點一下加入，再點一下移除</span>
         <span class="spacer"></span>
         <button value="ok" class="btn primary">完成</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 匯出播放連結 -->
+  <dialog class="dlg" id="exportDlg">
+    <form method="dialog">
+      <h3>匯出播放連結</h3>
+      <p class="hint" id="expInfo"></p>
+      <label class="field">格式
+        <select id="expFormat">
+          <option value="txt">純連結（每行一個）</option>
+          <option value="aria2">aria2（含歌名當檔名）</option>
+          <option value="m3u">M3U 播放清單（含歌名）</option>
+        </select>
+      </label>
+      <p class="hint" id="expFmtHint"></p>
+      <div class="exp-progress" id="expProgress" hidden>
+        <div class="exp-bar"><i id="expBar"></i></div>
+        <div class="exp-status" id="expStatus"></div>
+      </div>
+      <div id="expResult" hidden>
+        <textarea id="expOut" class="fam-out" readonly rows="6" spellcheck="false"></textarea>
+        <p class="hint warn" id="expWarn"></p>
+        <p class="hint exp-failed" id="expFailed" hidden></p>
+      </div>
+      <div class="dlg-actions">
+        <span class="spacer"></span>
+        <button type="button" class="btn ghost" data-close>關閉</button>
+        <button type="button" class="btn ghost" id="expStop" hidden>停止</button>
+        <button type="button" class="btn primary" id="expStart">開始解析</button>
+        <button type="button" class="btn ghost" id="expCopy" hidden>複製</button>
+        <button type="button" class="btn ghost" id="expSave" hidden>下載成檔案</button>
       </div>
     </form>
   </dialog>

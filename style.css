@@ -423,6 +423,16 @@ body.is-playing .np-cover { transform: scale(1); }
 }
 .hint.warn { color: var(--accent-2); margin-top: 10px; }
 .setup-btns { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 14px; }
+
+/* 匯出播放連結 */
+.dlg .btn[hidden] { display: none; }
+.exp-progress { margin: 6px 0 4px; }
+.exp-bar { height: 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.exp-bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+.exp-status { color: var(--sub); font-size: 12px; margin-top: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.exp-failed { white-space: pre-line; max-height: 120px; overflow-y: auto; }
+.warn-text { color: var(--accent-2); font-weight: 600; }
+#expOut { white-space: pre; overflow-x: auto; word-break: normal; }
 .paste-row { display: flex; gap: 8px; }
 .paste-row input { flex: 1; min-width: 0; }
 .paste-row .btn { height: 40px; }
