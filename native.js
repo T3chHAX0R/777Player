@@ -30,9 +30,11 @@ window.NativeAudio = (function () {
   let nextItem = null;    // 已經交給原生端預載的下一首
   let nextJson = '';
   let repeatOne = null;
-  // 舊版 App 沒有這兩個功能，就照舊由網頁在播完時決定下一首
+  let bufEnd = NaN;       // 已經下載到第幾秒（App 1.0.5 起才有）
+  // 舊版 App 沒有這些功能，就照舊由網頁在播完時決定下一首、每首都上網解析
   const canQueue = typeof N.setNext === 'function';
   const canRepeat = typeof N.setRepeat === 'function';
+  const canCache = typeof N.isCached === 'function';
   const log = (...a) => { if (typeof dlog === 'function') dlog(...a); };
   const ST_NAME = { 1: '閒置', 2: '緩衝中', 3: '就緒', 4: '播完' };
   let lastSt = 0, lastPwr = null;
@@ -67,7 +69,7 @@ window.NativeAudio = (function () {
     set src(v) {
       src = String(v || '');
       loaded = false; pendingSeek = 0; pendingPlay = false; endedSent = false;
-      time = 0; duration = NaN; this.error = null;
+      time = 0; duration = NaN; bufEnd = NaN; this.error = null;
       if (src) scheduleLoad();
     },
     getAttribute(name) { return name === 'src' && src ? src : null; },
@@ -122,6 +124,18 @@ window.NativeAudio = (function () {
       return true;
     },
     get nativeQueue() { return canQueue; },
+    get bufferedEnd() { return bufEnd; },
+
+    /** 手機暫存：這個檔案是不是整首都在手機裡（在的話不用網路就能播） */
+    get canCache() { return canCache; },
+    isCached(key) {
+      if (!canCache || !key) return false;
+      try { return !!N.isCached(key); } catch { return false; }
+    },
+    cacheInfo() {
+      if (typeof N.cacheInfo !== 'function') return null;
+      try { return JSON.parse(N.cacheInfo()); } catch { return null; }
+    },
 
     addEventListener: (type, fn, opts) => events.addEventListener(type, fn, opts),
     removeEventListener: (type, fn, opts) => events.removeEventListener(type, fn, opts),
@@ -133,6 +147,7 @@ window.NativeAudio = (function () {
     emit(type, d) {
       d = d || {};
       if (typeof d.pos === 'number') time = d.pos;
+      if (typeof d.buf === 'number') bufEnd = d.buf;
       if (typeof d.dur === 'number' && d.dur > 0 && duration !== d.dur) {
         const first = !(duration > 0);
         duration = d.dur;
@@ -178,7 +193,7 @@ window.NativeAudio = (function () {
           nextItem = null; nextJson = '';
           if (!it) break;
           src = it.url; loaded = true; endedSent = false; pendingSeek = 0; pendingPlay = false;
-          time = 0; duration = NaN; audio.error = null;
+          time = 0; duration = NaN; bufEnd = NaN; audio.error = null;
           if (typeof onNativeAdvance === 'function') onNativeAdvance(it.id);
           emit('timeupdate');
           break;

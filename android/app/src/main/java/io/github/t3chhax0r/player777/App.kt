@@ -12,12 +12,15 @@ import java.io.File
 class App : Application() {
     val hub: PlayerHub by lazy { PlayerHub(this) }
 
-    /** 聽過的歌存在這裡（最多 1 GB，滿了先刪最久沒聽的）；系統空間不足時也可能被清掉 */
+    /**
+     * 聽過的歌存在這裡（最多 4 GB，滿了先刪最久沒聽的）；系統空間不足時也可能被清掉。
+     * 整首都在的歌，網頁會直接從這裡播，不用網路也不耗 API 額度。
+     */
     @get:OptIn(UnstableApi::class)
     val audioCache: SimpleCache by lazy {
         SimpleCache(
             File(cacheDir, "audio"),
-            LeastRecentlyUsedCacheEvictor(1024L * 1024 * 1024),
+            LeastRecentlyUsedCacheEvictor(AUDIO_CACHE_MAX),
             StandaloneDatabaseProvider(this),
         )
     }
@@ -30,5 +33,7 @@ class App : Application() {
     companion object {
         lateinit var instance: App
             private set
+
+        const val AUDIO_CACHE_MAX = 4L * 1024 * 1024 * 1024
     }
 }

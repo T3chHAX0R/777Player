@@ -16,12 +16,15 @@ import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import androidx.annotation.OptIn
 import androidx.core.content.ContextCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.cache.ContentMetadata
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.google.common.util.concurrent.ListenableFuture
@@ -98,7 +101,7 @@ class PlayerHub(private val app: App) {
                 )
             ) {
                 sendState()
-                if (player.isPlaying) startTicker()
+                if (player.isPlaying || stalled(player)) startTicker()
             }
         }
 
@@ -128,10 +131,13 @@ class PlayerHub(private val app: App) {
         }
     }
 
+    // 想播但卡在緩衝（網路太慢）：這時也要持續回報下載進度，網頁才能判斷要不要自動降音質
+    private fun stalled(p: Player) = p.playWhenReady && p.playbackState == Player.STATE_BUFFERING
+
     private val ticker = object : Runnable {
         override fun run() {
             val c = controller ?: return
-            if (!c.isPlaying) return
+            if (!c.isPlaying && !stalled(c)) return
             emit("time", positionJson())
             main.postDelayed(this, 500)
         }
@@ -145,7 +151,11 @@ class PlayerHub(private val app: App) {
     private fun positionJson(): String {
         val c = controller ?: return "{}"
         val dur = if (c.duration == C.TIME_UNSET) -1.0 else c.duration / 1000.0
-        return JSONObject().put("pos", c.currentPosition / 1000.0).put("dur", dur).toString()
+        return JSONObject()
+            .put("pos", c.currentPosition / 1000.0)
+            .put("dur", dur)
+            .put("buf", c.bufferedPosition / 1000.0)
+            .toString()
     }
 
     private fun sendState() {
@@ -157,6 +167,7 @@ class PlayerHub(private val app: App) {
             .put("st", c.playbackState)
             .put("pos", c.currentPosition / 1000.0)
             .put("dur", dur)
+            .put("buf", c.bufferedPosition / 1000.0)
             .toString()
         lastState = json
         emit("state", json)
@@ -224,6 +235,29 @@ class PlayerHub(private val app: App) {
 
         @JavascriptInterface
         fun stop() { main.post { withController { it.stop(); it.clearMediaItems() } } }
+
+        /**
+         * 這個檔案（暫存 key，見 cacheKey）是不是整首都存在手機裡了。
+         * 是的話網頁可以不問 API、不連網路直接播（CacheDataSource 整段都從磁碟讀）。
+         */
+        @OptIn(UnstableApi::class)
+        @JavascriptInterface
+        fun isCached(key: String): Boolean = try {
+            val cache = App.instance.audioCache
+            val len = ContentMetadata.getContentLength(cache.getContentMetadata(key))
+            len > 0 && cache.getCachedBytes(key, 0, len) >= len
+        } catch (_: Exception) {
+            false
+        }
+
+        /** 手機暫存目前用了多少（bytes）與上限 */
+        @OptIn(UnstableApi::class)
+        @JavascriptInterface
+        fun cacheInfo(): String = try {
+            JSONObject().put("used", App.instance.audioCache.cacheSpace).put("max", App.AUDIO_CACHE_MAX).toString()
+        } catch (_: Exception) {
+            "{}"
+        }
 
         @JavascriptInterface
         fun getState(): String = lastState

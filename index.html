@@ -125,7 +125,10 @@
       <label class="field">音質
         <select id="setLevel"></select>
       </label>
-      <p class="hint">極高 320k 約 8MB/首；無損以上約 20–60MB/首，網路慢時可能卡頓。若選的音質不可用，API 會自動降級。</p>
+      <p class="hint">極高 320k 約 8MB/首；無損以上約 20–70MB/首，網路慢時可能卡頓。若選的音質不可用，API 會自動降級。</p>
+      <label class="check-row"><input type="checkbox" id="setAutoQ"> 網路慢時自動降低音質（推薦）</label>
+      <p class="hint">播放中卡住太久，會依實際網速改用撐得住的音質，15 分鐘沒再卡就回到上面設定的音質。</p>
+      <p class="hint" id="setCache" hidden></p>
       <p class="hint" id="setQuota"></p>
       <label class="field">雲端同步：GitHub Token（只需 gist 權限）
         <input id="setGhToken" type="password" placeholder="ghp_... 或 github_pat_..." spellcheck="false" autocomplete="off">

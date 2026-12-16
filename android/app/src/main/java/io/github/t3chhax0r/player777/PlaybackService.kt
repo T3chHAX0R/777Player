@@ -52,12 +52,13 @@ class PlaybackService : MediaSessionService() {
             .setLoadErrorHandlingPolicy(PatientLoadErrorPolicy())
 
         // 預設只往前緩衝 50 秒；改成盡量把整首歌載完（上限 48 MB，約 20 分鐘的 320k）
+        // 卡住之後先存 10 秒再播：網路慢時才不會變成「播 2 秒、卡 10 秒」一直斷斷續續
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
                 /* minBufferMs = */ 20 * 60_000,
                 /* maxBufferMs = */ 20 * 60_000,
                 /* bufferForPlaybackMs = */ 2_000,
-                /* bufferForPlaybackAfterRebufferMs = */ 4_000,
+                /* bufferForPlaybackAfterRebufferMs = */ 10_000,
             )
             .setTargetBufferBytes(48 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)

@@ -341,7 +341,8 @@ async function uploadDiagLog() {
   const text = [
     '777Player 診斷紀錄',
     `裝置：${deviceTag()}　${app}　${navigator.userAgent}`,
-    `同步名稱：${syncProfile() || '（預設）'}　音質：${state.level}　來源：${state.source}`,
+    `同步名稱：${syncProfile() || '（預設）'}　音質：${state.level}（自動降音質：${state.autoQuality ? (autoQ.cap && Date.now() < autoQ.until ? '開，目前降到 ' + autoQ.cap : '開') : '關'}）　來源：${state.source}`,
+    (() => { const ci = audio.cacheInfo ? audio.cacheInfo() : null; return ci && ci.max ? `手機暫存：${(ci.used / 1024 ** 3).toFixed(2)} / ${(ci.max / 1024 ** 3).toFixed(0)} GB，記得 ${ckeys.size} 首的檔案` : '手機暫存：（不支援）'; })(),
     `上傳時間：${new Date().toLocaleString('sv')}`,
     '',
     ...dlogBuf,
