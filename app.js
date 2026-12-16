@@ -249,6 +249,14 @@ function warnTokenExpiry() {
   else if (tk.daysLeft <= 3) toast(`登入 Token 將在 ${tk.daysLeft} 天後過期（${tk.expText}），記得更新`);
 }
 
+// chksz 限制每分鐘 20 次（RPM，超過回 429「请求过于频繁」）；記下最近一分鐘送出的時間，匯出時用來排隊
+const chkTimes = [];
+function chkRecent() {
+  const t = Date.now() - 60_000;
+  while (chkTimes.length && chkTimes[0] <= t) chkTimes.shift();
+  return chkTimes.length;
+}
+
 async function api(name, params) {
   if (!state.apiKey) {
     openSettings();
@@ -260,6 +268,7 @@ async function api(name, params) {
   let res, json;
   for (let attempt = 0; ; attempt++) {
     bumpQuota();
+    chkTimes.push(Date.now());
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 15000);
     try {
@@ -1790,7 +1799,7 @@ $('#selBar').addEventListener('click', e => {
 
 /* ----- 匯出播放連結（網頁版）：用目前設定的音質解析整份清單，貼到下載工具用；可附帶 .lrc 歌詞 ----- */
 const exportDlg = $('#exportDlg');
-let exportJob = null; // { title, songs, results, failed, lyrics, running, stop, nextAt }
+let exportJob = null; // { title, songs, results, failed, lyrics, running, stop, pending, coolUntil }
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const levelName = lv => ((LEVELS.find(([k]) => k === lv) || [])[1] || lv).replace(/（.*）/, '');
 const EXP_FMT_HINT = {
@@ -1823,7 +1832,14 @@ async function exportResolve(song) {
   }
   if (!info) {
     if (!chkOk) throw new Error(state.source === 'bugpk' ? 'bugpk 暫停使用中' : '沒有 chksz API Key');
-    const d = await api('163_music', { id: song.id, level: state.level });
+    let d;
+    try {
+      d = await api('163_music', { id: song.id, level: state.level });
+    } catch (e) {
+      // chksz 對沒版權或沒有這個音質的歌回 404「Music URL not found…」
+      if (/not found|unavailable/i.test(e.message)) throw new Error('拿不到（可能無版權）');
+      throw e;
+    }
     if (!d || !d.url) throw new Error('拿不到（可能無版權）');
     checkPlayableUrl(d.url);
     info = { url: d.url, level: d.level || state.level, source: 'chksz' };
@@ -1833,20 +1849,36 @@ async function exportResolve(song) {
   urlCache.set(song.id + '|' + state.level, info); // 匯出後馬上播這些歌也不用再解析
   return info;
 }
-// chksz 每分鐘最多 20 次：這次有用到 chksz 的話，下一個請求間隔 3.3 秒，留一點給正在播的歌
-async function paced(job, fn) {
-  if (job.nextAt > Date.now()) await sleep(job.nextAt - Date.now());
-  const t0 = Date.now(), q0 = quotaUsed();
-  try { return await fn(); } finally { job.nextAt = t0 + (quotaUsed() !== q0 ? 3300 : 0); }
+// chksz 每分鐘最多 20 次：這一分鐘還有額度就一次送出去（同時 5 個），用完才等最舊的那次滿一分鐘。
+// 匯出最多佔 17 次，留一點給正在播的歌。job.pending＝正在跑、可能會用到 chksz 的請求數（保守地先算進去）
+const EXPORT_RPM = 17;
+const EXPORT_WORKERS = 5;
+async function withChkSlot(job, fn, stopped) {
+  for (;;) {
+    if (stopped()) throw new Error('已停止');
+    const now = Date.now();
+    const cool = job.coolUntil - now;
+    if (cool <= 0 && chkRecent() + job.pending < EXPORT_RPM) break;
+    const wait = cool > 0 ? cool : chkTimes.length ? chkTimes[0] + 60_000 - now : 0;
+    if (wait > 1500) job.onWait?.(Math.ceil(wait / 1000));
+    await sleep(500);
+  }
+  job.pending++;
+  try { return await fn(); } finally { job.pending--; }
+}
+// 同時跑 k 個；fn(i) 自己判斷要不要停
+async function pool(n, k, fn) {
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(k, n) }, async () => { while (next < n) await fn(next++); }));
 }
 // 歌詞：本機有就直接用；沒有的先問免費的 bugpk，拿不到才用 chksz（跟播放時開歌詞同一套）
-async function exportLyric(job, song) {
+async function exportLyric(job, song, stopped) {
   if (job.lyrics.has(song.id)) return;
   try {
-    const lines = lyricCached(song.id) ? await getLyric(song.id) : await paced(job, () => getLyric(song.id));
+    const lines = lyricCached(song.id) ? await getLyric(song.id) : await withChkSlot(job, () => getLyric(song.id), stopped);
     job.lyrics.set(song.id, lines);
   } catch (e) {
-    job.lyrics.set(song.id, { err: e.message });
+    if (!stopped()) job.lyrics.set(song.id, { err: e.message });
   }
 }
 
@@ -1860,7 +1892,12 @@ function renderExportInfo() {
   if (!need) cost = '全部都有剛解析過的連結，不耗額度。';
   else if (state.source === 'bugpk') cost = '只用免費的 bugpk（設定裡選的），但 bugpk 只拿得到標準音質，比這高的會失敗。';
   else if (useBugpk() && state.level === 'standard') cost = `音質是標準：先用免費的 bugpk，拿不到的才用 chksz 額度（最多 ${need} 次）。`;
-  else cost = `要解析 ${need} 首，約用 ${need} 次 chksz 額度（今天剩${qi.official ? '' : '約'} ${left} 次）。每分鐘最多解析約 18 首，大約要 ${Math.max(1, Math.ceil(need / 18))} 分鐘。`;
+  else {
+    const now = Math.max(0, EXPORT_RPM - chkRecent());
+    const mins = need <= now ? 0 : Math.ceil((need - now) / EXPORT_RPM);
+    cost = `要解析 ${need} 首，約用 ${need} 次 chksz 額度（今天剩${qi.official ? '' : '約'} ${left} 次）。` +
+      (mins ? `chksz 每分鐘最多 20 次，大約要 ${mins} 分鐘。` : '幾秒鐘就好。');
+  }
   const short = state.source !== 'bugpk' && !(useBugpk() && state.level === 'standard') && need > left;
   let lrc = '';
   if (wantLyric()) {
@@ -1883,7 +1920,7 @@ function openExport(songs, title) {
   if (exportJob?.running) exportJob.stop = true;
   const seen = new Set();
   songs = songs.filter(s => s && !seen.has(s.id) && seen.add(s.id));
-  exportJob = { title, songs, results: [], failed: [], lyrics: new Map(), nextAt: 0 };
+  exportJob = { title, songs, results: [], failed: [], lyrics: new Map(), pending: 0, coolUntil: 0 };
   $('#expFormat').value = store.get('expFmt', 'txt');
   $('#expFmtHint').textContent = EXP_FMT_HINT[$('#expFormat').value];
   $('#expLyric').checked = store.get('expLrc', true);
@@ -1910,44 +1947,52 @@ function exportStatus(job, i, n, text) {
 async function runExport() {
   const job = exportJob;
   if (!job || job.running) return;
-  Object.assign(job, { running: true, stop: false, abort: '', results: [], failed: [] });
+  Object.assign(job, { running: true, stop: false, abort: '', results: [], failed: [], pending: 0, coolUntil: 0 });
   $('#expStart').hidden = true;
   $('#expStop').hidden = false;
   $('#expProgress').hidden = false;
   $('#expResult').hidden = true;
   const n = job.songs.length;
-  let streak = 0, lastErr = '';
-  for (let i = 0; i < n && !job.stop; i++) {
+  const slots = new Array(n);   // 同時跑好幾首，結果照原本順序放
+  const stopped = () => job.stop;
+  let done = 0, streak = 0, lastErr = '';
+  job.onWait = secs => exportStatus(job, done, n, `這一分鐘的 20 次用完了，等 ${secs} 秒…`);
+  await pool(n, EXPORT_WORKERS, async i => {
+    if (job.stop) return;
     const song = job.songs[i];
     let info = freshUrl(song);
     if (!info) {
-      exportStatus(job, i, n, song.name);
+      exportStatus(job, done, n, song.name);
       for (let tries = 0; !job.stop; tries++) {
         try {
-          info = await paced(job, () => exportResolve(song));
+          info = await withChkSlot(job, () => exportResolve(song), stopped);
           streak = 0;
         } catch (e) {
-          if (tries < 2 && /429|频繁|頻繁|too many|rate/i.test(e.message)) {
-            exportStatus(job, i, n, '請求太頻繁，等 30 秒再繼續…');
-            await sleep(30_000);
+          if (job.stop) break;
+          if (tries < 3 && /429|频繁|頻繁|too many|rate/i.test(e.message)) {
+            // 多半是別台裝置也在用同一把 key：整批暫停 30 秒再繼續
+            job.coolUntil = Date.now() + 30_000;
             continue;
           }
-          job.failed.push({ song, msg: e.message });
+          job.failed.push({ song, msg: e.message, i });
+          // 連續失敗多半是額度用完或網路斷了，不要整份清單一首一首空轉（個別歌曲沒版權不算）
+          if (/拿不到|佔位|快過期|音質低/.test(e.message)) break;
           lastErr = e.message;
-          streak++;
+          if (++streak >= 5 && !job.abort) { job.abort = `連續 ${streak} 首失敗，先停下來：${lastErr}`; job.stop = true; }
         }
         break;
       }
-      // 連續失敗多半是額度用完或網路斷了，不要整份清單一首一首空轉
-      if (streak >= 5) { job.abort = `連續 ${streak} 首失敗，先停下來：${lastErr}`; break; }
     }
-    if (!info) continue;
-    job.results.push({ song, url: info.url, exp: info.exp });
-    if (wantLyric() && !job.stop) {
-      if (!lyricCached(song.id)) exportStatus(job, i, n, `${song.name}（歌詞）`);
-      await exportLyric(job, song);
+    if (info) {
+      slots[i] = { song, url: info.url, exp: info.exp };
+      if (wantLyric() && !job.stop) await exportLyric(job, song, stopped);
     }
-  }
+    done++;
+    exportStatus(job, done, n, song.name);
+  });
+  job.results = slots.filter(Boolean);
+  job.failed.sort((a, b) => a.i - b.i);
+  job.onWait = null;
   job.running = false;
   if (exportJob !== job || !exportDlg.open) return;
   exportStatus(job, job.results.length + job.failed.length, n, job.stop || job.abort ? '已停止' : '完成');
@@ -2099,8 +2144,8 @@ function showExportResult() {
     : '';
   const stopped = job.abort || (job.stop ? `已停止，只解析了前 ${ok + job.failed.length} 首。` : '');
   const failed = job.failed.length
-    ? `${job.failed.length} 首拿不到：` + job.failed.slice(0, 8).map(f => `${f.song.name}（${f.msg}）`).join('、') +
-      (job.failed.length > 8 ? ` 等 ${job.failed.length} 首` : '')
+    ? `${job.failed.length} 首拿不到：\n` + job.failed.slice(0, 8).map(f => `・${f.song.name}：${f.msg}`).join('\n') +
+      (job.failed.length > 8 ? `\n…還有 ${job.failed.length - 8} 首` : '')
     : '';
   const lines = [stopped, failed, lyricSummary(job)].filter(Boolean);
   $('#expFailed').hidden = !lines.length;
@@ -2154,10 +2199,16 @@ $('#expSave').addEventListener('click', async () => {
     job.lrcStop = false;
     $('#expSave').disabled = true;
     $('#expProgress').hidden = false;
-    for (let i = 0; i < missing.length && !job.lrcStop; i++) {
-      exportStatus(job, i, missing.length, `抓歌詞：${missing[i].song.name}`);
-      await exportLyric(job, missing[i].song);
-    }
+    const stopped = () => job.lrcStop;
+    let done = 0;
+    job.onWait = secs => exportStatus(job, done, missing.length, `這一分鐘的 20 次用完了，等 ${secs} 秒…`);
+    await pool(missing.length, EXPORT_WORKERS, async i => {
+      if (job.lrcStop) return;
+      exportStatus(job, done, missing.length, `抓歌詞：${missing[i].song.name}`);
+      await exportLyric(job, missing[i].song, stopped);
+      done++;
+    });
+    job.onWait = null;
     job.lrcBusy = false;
     $('#expSave').disabled = false;
     if (job.lrcStop || exportJob !== job || !exportDlg.open) return;
